@@ -83,7 +83,7 @@ export class IpcTransport implements ApiTransport {
   async getConversation(id: string): Promise<Conversation | null> {
     return this.api.getConversation(id, this.currentUserId());
   }
-  async createConversation(data: { title?: string; modelId: string; providerId: string }): Promise<Conversation> {
+  async createConversation(data: { title?: string; modelId: string; providerId: string; workspacePath?: string }): Promise<Conversation> {
     return this.api.createConversation({ ...data, userId: this.currentUserId() });
   }
   async deleteConversation(id: string): Promise<void> {

@@ -4,11 +4,10 @@
 // 其余适配器不支持工具时自然退化为纯对话。
 import { ModelRouter } from '../../adapters/index';
 import { mcpManager } from '../ipc/mcp.ipc';
-import type { ToolDefinition, UnifiedMessage, UnifiedStreamChunk } from '../../adapters/types';
+import type { UnifiedMessage, UnifiedStreamChunk } from '../../adapters/types';
 import { logger } from '../utils/logger';
-import {
-  getBuiltinToolDefinitions, isBuiltinTool, executeBuiltinTool,
-} from './builtin-tools';
+import { executeBuiltinTool, getBuiltinToolDefinitions } from './builtin-tools';
+import { LanguageModelToolsService } from './language-model-tools';
 
 interface AgentRunOptions {
   providerId: string;
@@ -126,15 +125,39 @@ export class AgentRunner {
     let messages = [...options.messages];
     let iteration = 0;
 
-    // 工具列表：Agent 模式 = 内置工具 + MCP；普通聊天 = 仅 MCP
-    const mcpTools = mcpManager.getAllTools();
-    const mcpDefs: ToolDefinition[] = mcpTools.map(t => ({
-      name: t.name,
-      description: `[MCP:${t.serverName}] ${t.description}`,
-      parameters: t.inputSchema,
-    }));
-    const builtinDefs = agentMode ? getBuiltinToolDefinitions() : [];
-    const tools = [...builtinDefs, ...mcpDefs];
+    // 工具先注册，再按当前模型过滤。未声明 models 的工具对所有模型可见。
+    const toolService = new LanguageModelToolsService();
+    const modelInfo = { id: options.modelId, vendor: options.providerId };
+    if (agentMode) {
+      for (const def of getBuiltinToolDefinitions()) {
+        toolService.registerTool({
+          id: def.name,
+          source: 'internal',
+          modelDescription: def.description,
+          inputSchema: def.parameters,
+          invoke: (parameters) => executeBuiltinTool(def.name, parameters, {
+            cwd: options.cwd!,
+            requestConfirm: options.requestConfirm,
+          }),
+        });
+      }
+    }
+    for (const mcpTool of mcpManager.getAllTools()) {
+      toolService.registerTool({
+        id: mcpTool.name,
+        source: 'mcp',
+        modelDescription: `[MCP:${mcpTool.serverName}] ${mcpTool.description}`,
+        inputSchema: mcpTool.inputSchema,
+        invoke: async (parameters) => {
+          const result = await mcpManager.callTool(mcpTool.serverId, mcpTool.name, parameters);
+          return {
+            success: true,
+            output: typeof result === 'string' ? result : JSON.stringify(result, null, 2),
+          };
+        },
+      });
+    }
+    const tools = toolService.toDefinitions(modelInfo);
 
     let systemPrompt = agentMode && options.cwd
       ? [options.systemPrompt, buildAgentSystemPrompt(options.cwd)].filter(Boolean).join('\n\n')
@@ -211,35 +234,18 @@ export class AgentRunner {
       for (const tc of toolCalls) {
         if (options.signal?.aborted) return;
 
+        let args: Record<string, unknown> = {};
+        try { args = JSON.parse(tc.arguments || '{}'); } catch { /* 参数不合法时保持空对象 */ }
+        logger.info(`Agent iteration ${iteration}: 执行工具 ${tc.name}`);
         let success = false;
         let output = '';
-
-        if (agentMode && isBuiltinTool(tc.name)) {
-          let args: Record<string, any> = {};
-          try { args = JSON.parse(tc.arguments || '{}'); } catch { /* 参数不合法时保持空对象 */ }
-          logger.info(`Agent iteration ${iteration}: 执行内置工具 ${tc.name}`);
-          const result = await executeBuiltinTool(tc.name, args, {
-            cwd: options.cwd!,
-            requestConfirm: options.requestConfirm,
-          });
+        try {
+          const result = await toolService.invokeTool(tc.name, args, modelInfo);
           success = result.success;
           output = result.output;
-        } else {
-          const tool = mcpTools.find(t => t.name === tc.name);
-          if (!tool) {
-            output = `工具 "${tc.name}" 不存在`;
-          } else {
-            try {
-              const args = JSON.parse(tc.arguments || '{}');
-              logger.info(`Agent iteration ${iteration}: 执行 MCP 工具 ${tc.name}`);
-              const result = await mcpManager.callTool(tool.serverId, tc.name, args);
-              success = true;
-              output = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
-            } catch (error) {
-              logger.error(`MCP 工具执行失败: ${tc.name}`, error as Error);
-              output = `工具 "${tc.name}" 执行失败: ${(error as Error).message}`;
-            }
-          }
+        } catch (error) {
+          logger.error(`工具执行失败: ${tc.name}`, error as Error);
+          output = `工具 "${tc.name}" 执行失败: ${(error as Error).message}`;
         }
 
         output = output.length > MAX_TOOL_OUTPUT

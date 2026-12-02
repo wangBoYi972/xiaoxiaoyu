@@ -119,6 +119,9 @@ export interface ElectronAPI {
   maximizeWindow: () => void;
   closeWindow: () => void;
   isMaximized: () => Promise<boolean>;
+  openAgentWindow: (workspacePath?: string) => Promise<boolean>;
+  openIdeWindow: () => Promise<boolean>;
+  onAgentWorkspace: (callback: (workspacePath: string) => void) => () => void;
 
   onNewChat: (callback: () => void) => () => void;
   onOpenSettings: (callback: () => void) => () => void;

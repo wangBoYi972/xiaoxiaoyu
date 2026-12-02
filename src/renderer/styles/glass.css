@@ -734,21 +734,12 @@
 .master-menu-agent-toggle {
   display: flex;
   align-items: center;
-  width: calc(100% - 16px);
+  justify-content: space-between;
   margin: 4px 8px 0;
   padding: 8px 10px;
-  border: 1px solid var(--g-stroke);
-  border-radius: var(--r-sm);
-  background: transparent;
+  border-top: 1px solid var(--g-stroke);
   color: var(--text-secondary);
-  font: inherit;
   font-size: 12px;
-  cursor: pointer;
-}
-.master-menu-agent-toggle:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--accent);
 }
 .master-menu-title {
   display: flex;
@@ -761,14 +752,20 @@
   letter-spacing: 0.04em;
   border-bottom: 1px solid var(--g-stroke);
 }
-.master-skills-dropdown .ant-dropdown {
+.master-menu {
   width: 324px;
-  padding: 0;
   overflow: hidden;
   border: 1px solid var(--g-stroke-strong);
   border-radius: 12px;
   background: var(--g-overlay);
   box-shadow: var(--g-shadow), inset 0 1px 0 var(--g-sheen-top);
+}
+.master-skills-dropdown.ant-dropdown,
+.master-skills-dropdown .ant-dropdown {
+  width: 324px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .master-skills-dropdown .ant-dropdown-menu {
   max-height: 330px;

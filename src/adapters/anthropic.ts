@@ -58,28 +58,7 @@ export class AnthropicAdapter extends BaseModelAdapter {
 
   async *chat(options: ChatRequestOptions): AsyncGenerator<UnifiedStreamChunk> {
     const systemPrompt = options.systemPrompt || '';
-
-    // 转换消息格式为 Anthropic 格式（system 角色消息已通过 systemPrompt 单独发送，跳过）
-    const messages = options.messages
-      .filter((msg) => msg.role !== 'system')
-      .map((msg) => ({
-        role: msg.role === 'assistant' ? 'assistant' as const : 'user' as const,
-        content: typeof msg.content === 'string'
-          ? msg.content
-          : (msg.content as any[]).map((part) => {
-              if (part.type === 'image_url' && part.image_url) {
-                const imgUrl = part.image_url.url as string;
-                if (imgUrl.startsWith('data:')) {
-                  const [header, rawData] = imgUrl.split(',');
-                  const mimeMatch = header.match(/data:([^;]+)/);
-                  const mediaType = mimeMatch ? mimeMatch[1] : 'image/png';
-                  return { type: 'image', source: { type: 'base64', media_type: mediaType, data: rawData } };
-                }
-                return { type: 'image', source: { type: 'url', url: imgUrl } };
-              }
-              return { type: 'text', text: part.text || '' };
-            }),
-      }));
+    const messages = this.buildMessages(options);
 
     const body: Record<string, unknown> = {
       model: this.mapModelId(options.model),
@@ -87,6 +66,14 @@ export class AnthropicAdapter extends BaseModelAdapter {
       messages,
       stream: true,
     };
+
+    if (options.tools && options.tools.length > 0) {
+      body.tools = options.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.parameters,
+      }));
+    }
 
     if (options.temperature != null) body.temperature = options.temperature;
 
@@ -101,8 +88,7 @@ export class AnthropicAdapter extends BaseModelAdapter {
         options.signal
       );
 
-      let textContent = '';
-      let thinkingContent = '';
+      const toolBlocks = new Map<number, { id: string; name: string; arguments: string }>();
 
       for await (const data of this.readSSEStream(response)) {
         if (options.signal?.aborted) break;
@@ -115,18 +101,30 @@ export class AnthropicAdapter extends BaseModelAdapter {
             continue;
           }
 
+          if (parsed.type === 'content_block_start' && parsed.content_block?.type === 'tool_use') {
+            toolBlocks.set(parsed.index ?? toolBlocks.size, {
+              id: parsed.content_block.id || '',
+              name: parsed.content_block.name || '',
+              arguments: '',
+            });
+          }
+
           if (parsed.type === 'content_block_delta') {
             const delta = parsed.delta;
             if (delta?.type === 'text_delta') {
-              textContent += delta.text || '';
               yield { type: 'text-delta', textDelta: delta.text };
             } else if (delta?.type === 'thinking_delta') {
-              thinkingContent += delta.thinking || '';
               yield { type: 'thinking-delta', thinkingDelta: delta.thinking };
+            } else if (delta?.type === 'input_json_delta') {
+              const block = toolBlocks.get(parsed.index ?? 0);
+              if (block) block.arguments += delta.partial_json || '';
             }
           }
 
           if (parsed.type === 'message_delta') {
+            for (const tc of toolBlocks.values()) {
+              yield { type: 'tool-call', toolCall: tc };
+            }
             const stopReason = parsed.delta?.stop_reason;
             const usage = parsed.usage;
             yield {
@@ -160,6 +158,63 @@ export class AnthropicAdapter extends BaseModelAdapter {
         error: { message: (error as Error).message, code: 'API_ERROR' },
       };
     }
+  }
+
+  private buildMessages(options: ChatRequestOptions): Array<Record<string, unknown>> {
+    const messages: Array<Record<string, unknown>> = [];
+
+    for (const msg of options.messages) {
+      if (msg.role === 'system') continue;
+
+      if (msg.role === 'tool') {
+        const block = {
+          type: 'tool_result',
+          tool_use_id: msg.toolCallId,
+          content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+        };
+        const last = messages[messages.length - 1];
+        if (last?.role === 'user' && Array.isArray(last.content)) {
+          (last.content as unknown[]).push(block);
+        } else {
+          messages.push({ role: 'user', content: [block] });
+        }
+        continue;
+      }
+
+      if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+        const content: Array<Record<string, unknown>> = [];
+        const text = typeof msg.content === 'string' ? msg.content : '';
+        if (text) content.push({ type: 'text', text });
+        for (const tc of msg.toolCalls) {
+          let input: Record<string, unknown> = {};
+          try { input = JSON.parse(tc.arguments || '{}'); } catch { input = {}; }
+          content.push({ type: 'tool_use', id: tc.id, name: tc.name, input });
+        }
+        messages.push({ role: 'assistant', content });
+        continue;
+      }
+
+      messages.push({
+        role: msg.role === 'assistant' ? 'assistant' : 'user',
+        content: typeof msg.content === 'string'
+          ? msg.content
+          : (msg.content as any[]).map((part) => {
+              if (part.type === 'image_url' && part.image_url) {
+                const imgUrl = part.image_url.url as string;
+                if (imgUrl.startsWith('data:')) {
+                  const [header, rawData] = imgUrl.split(',');
+                  const mimeMatch = header.match(/data:([^;]+)/);
+                  const mediaType = mimeMatch ? mimeMatch[1] : 'image/png';
+                  return { type: 'image', source: { type: 'base64', media_type: mediaType, data: rawData } };
+                }
+                return { type: 'image', source: { type: 'url', url: imgUrl } };
+              }
+              return { type: 'text', text: part.text || '' };
+            }),
+      });
+    }
+
+    return messages;
   }
 
   /** 映射用户选择的模型 ID 到 Anthropic 实际模型 ID */

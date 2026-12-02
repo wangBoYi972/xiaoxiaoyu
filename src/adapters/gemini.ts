@@ -60,6 +60,39 @@ export class GeminiAdapter extends BaseModelAdapter {
     let systemInstruction = options.systemPrompt || '';
 
     for (const msg of options.messages) {
+      if (msg.role === 'system') continue;
+
+      if (msg.role === 'tool') {
+        const call = options.messages
+          .flatMap((item) => item.toolCalls || [])
+          .find((item) => item.id === msg.toolCallId);
+        contents.push({
+          role: 'user',
+          parts: [{
+            functionResponse: {
+              name: call?.name || 'tool',
+              response: {
+                result: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+              },
+            },
+          }],
+        });
+        continue;
+      }
+
+      if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+        const parts: Array<Record<string, unknown>> = [];
+        const text = typeof msg.content === 'string' ? msg.content : '';
+        if (text) parts.push({ text });
+        for (const tc of msg.toolCalls) {
+          let args: Record<string, unknown> = {};
+          try { args = JSON.parse(tc.arguments || '{}'); } catch { args = {}; }
+          parts.push({ functionCall: { name: tc.name, args } });
+        }
+        contents.push({ role: 'model', parts });
+        continue;
+      }
+
       const parts: Array<Record<string, unknown>> = [];
 
       if (typeof msg.content === 'string') {
@@ -69,7 +102,6 @@ export class GeminiAdapter extends BaseModelAdapter {
           if (part.type === 'text' && part.text) {
             parts.push({ text: part.text });
           } else if (part.type === 'image_url' && part.image_url) {
-            // 处理 inline data URLs (data:image/...)
             const imageUrl = part.image_url.url;
             if (imageUrl.startsWith('data:')) {
               const [header, data] = imageUrl.split(',');
@@ -82,7 +114,6 @@ export class GeminiAdapter extends BaseModelAdapter {
         }
       }
 
-      // Gemini 使用 'user' 和 'model' 作为角色
       const role = msg.role === 'assistant' ? 'model' : 'user';
       contents.push({ role, parts });
     }
@@ -100,6 +131,18 @@ export class GeminiAdapter extends BaseModelAdapter {
         parts: [{ text: systemInstruction }],
       };
     }
+
+    if (options.tools && options.tools.length > 0) {
+      body.tools = [{
+        functionDeclarations: options.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        })),
+      }];
+    }
+
+    let toolSeq = 0;
 
     try {
       const response = await this.fetchStream(url, body, options.signal);
@@ -120,10 +163,25 @@ export class GeminiAdapter extends BaseModelAdapter {
               if (part.text) {
                 yield { type: 'text-delta', textDelta: part.text };
               }
+              if (part.functionCall?.name) {
+                yield {
+                  type: 'tool-call',
+                  toolCall: {
+                    id: `gemini-${part.functionCall.name}-${toolSeq++}`,
+                    name: part.functionCall.name,
+                    arguments: JSON.stringify(part.functionCall.args || {}),
+                  },
+                };
+              }
             }
           }
 
-          if (candidate.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
+          if (
+            candidate.finishReason
+            && candidate.finishReason !== 'STOP'
+            && candidate.finishReason !== 'MAX_TOKENS'
+            && candidate.finishReason !== 'FUNCTION_CALL'
+          ) {
             // 安全过滤等原因
             yield {
               type: 'error',

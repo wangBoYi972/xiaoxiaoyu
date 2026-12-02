@@ -6,11 +6,14 @@ interface SettingsStore {
   language: 'zh-CN' | 'en-US';
   fontSize: number;
   autoLaunch: boolean;
+  /** 启动后进入的界面 */
+  startScreen: 'ide' | 'agent';
   sendWithEnter: boolean;
   streamEnabled: boolean;
   bgImage: string;          // base64 data URL 或空
   bgOpacity: number;        // 背景透明度 (0.1 ~ 1.0)
   settingsOpen: boolean;
+  loaded: boolean;
   /** 打开设置时默认落在哪个页签（如 'rag'），用完由抽屉自行清空 */
   settingsTab: string;
 
@@ -19,6 +22,7 @@ interface SettingsStore {
   setLanguage: (lang: 'zh-CN' | 'en-US') => void;
   setFontSize: (size: number) => void;
   setAutoLaunch: (val: boolean) => void;
+  setStartScreen: (screen: 'ide' | 'agent') => void;
   setSendWithEnter: (val: boolean) => void;
   setStreamEnabled: (val: boolean) => void;
   setBgImage: (base64: string) => void;
@@ -34,12 +38,14 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   language: 'zh-CN',
   fontSize: 14,
   autoLaunch: false,
+  startScreen: 'ide',
   sendWithEnter: true,
   streamEnabled: true,
   bgImage: '',
   bgOpacity: 0.35,
   settingsOpen: false,
   settingsTab: '',
+  loaded: false,
 
   loadSettings: async () => {
     try {
@@ -49,13 +55,15 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         language: (settings.language as SettingsStore['language']) || 'zh-CN',
         fontSize: parseInt(settings.fontSize || '14'),
         autoLaunch: settings.autoLaunch === 'true',
+        startScreen: settings.startScreen === 'agent' ? 'agent' : 'ide',
         sendWithEnter: settings.sendWithEnter !== 'false',
         streamEnabled: settings.streamEnabled !== 'false',
         bgImage: settings.bgImage || '',
         bgOpacity: parseFloat(settings.bgOpacity || '0.35'),
+        loaded: true,
       });
     } catch {
-      // default
+      set({ loaded: true });
     }
   },
 
@@ -63,6 +71,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   setLanguage: (language) => { set({ language }); get().saveSetting('language', language); },
   setFontSize: (fontSize) => { set({ fontSize }); get().saveSetting('fontSize', String(fontSize)); },
   setAutoLaunch: (autoLaunch) => { set({ autoLaunch }); get().saveSetting('autoLaunch', String(autoLaunch)); },
+  setStartScreen: (startScreen) => { set({ startScreen }); get().saveSetting('startScreen', startScreen); },
   setSendWithEnter: (sendWithEnter) => { set({ sendWithEnter }); get().saveSetting('sendWithEnter', String(sendWithEnter)); },
   setStreamEnabled: (streamEnabled) => { set({ streamEnabled }); get().saveSetting('streamEnabled', String(streamEnabled)); },
 

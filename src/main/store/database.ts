@@ -39,6 +39,10 @@ export async function initDatabase(): Promise<void> {
     )
   `);
 
+  try {
+    db.run(`ALTER TABLE conversations ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''`);
+  } catch { /* 已有该列 */ }
+
   db.run(`
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,

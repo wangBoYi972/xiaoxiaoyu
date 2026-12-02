@@ -6,6 +6,7 @@ export interface Conversation {
   title: string;
   modelId: string;
   providerId: string;
+  workspacePath?: string;
   createdAt: number;
   updatedAt: number;
   messageCount: number;
@@ -20,7 +21,7 @@ interface ConversationStore {
   loadConversations: () => Promise<void>;
   setActive: (id: string) => void;
   setActiveId: (id: string) => void;
-  createConversation: (title: string, modelId: string, providerId: string) => Promise<Conversation>;
+  createConversation: (title: string, modelId: string, providerId: string, workspacePath?: string) => Promise<Conversation>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
 }
@@ -44,8 +45,8 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
   setActive: (id) => set({ activeId: id }),
   setActiveId: (id) => set({ activeId: id }),
 
-  createConversation: async (title, modelId, providerId) => {
-    const raw = await api.createConversation({ title, modelId, providerId });
+  createConversation: async (title, modelId, providerId, workspacePath) => {
+    const raw = await api.createConversation({ title, modelId, providerId, workspacePath });
     const conv = { ...raw, isPinned: !!raw.isPinned } as Conversation;
     set((state) => ({
       conversations: [conv, ...state.conversations],

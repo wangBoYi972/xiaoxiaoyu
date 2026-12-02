@@ -10,9 +10,11 @@ import { ComposerHeader } from './ComposerHeader';
 interface ChatViewProps {
   /** 常驻「对话」标签页在首条消息发出前还没有会话 id，允许为空 */
   conversationId?: string;
+  /** agent：独立窗口的空状态，标题居中、输入框跟在标题下面 */
+  layout?: 'default' | 'agent';
 }
 
-export default function ChatView({ conversationId }: ChatViewProps) {
+export default function ChatView({ conversationId, layout = 'default' }: ChatViewProps) {
   const { messages, isStreaming, setConversationId, clearMessages, loadMessages } = useChatStore();
   const messageListRef = useRef<HTMLDivElement>(null);
   // 项目名的唯一真源是 workspace store（localStorage 只用于启动时恢复上次项目）
@@ -58,10 +60,10 @@ export default function ChatView({ conversationId }: ChatViewProps) {
   }, [messages.length, isStreaming ? messages[messages.length - 1]?.content?.length : null]);
 
   return (
-    <div className="chat-root">
+    <div className={`chat-root ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
       <div ref={messageListRef} className="chat-scroll g-scroll">
         {/* 空会话居中欢迎 */}
-        {!messages.length && (
+        {!messages.length && layout !== 'agent' && (
           <div className="chat-empty">
             <div className="chat-empty-mark">⌘</div>
             <div className="chat-empty-title">
@@ -69,6 +71,11 @@ export default function ChatView({ conversationId }: ChatViewProps) {
               <span className="chat-empty-project">{projectName || '当前目录'}</span>{' '}
               里想构建什么？
             </div>
+          </div>
+        )}
+        {!messages.length && layout === 'agent' && (
+          <div className="chat-empty agent-cook">
+            <div className="chat-empty-title">Let's cook</div>
           </div>
         )}
         <MessageList messages={messages} isStreaming={isStreaming} onPermissionRespond={respondPermission} />

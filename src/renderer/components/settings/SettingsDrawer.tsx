@@ -109,6 +109,8 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         </button>
       }
       open={open}
+      zIndex={2000}
+      getContainer={() => document.body}
       styles={{
         body: { padding: 0 },
       }}

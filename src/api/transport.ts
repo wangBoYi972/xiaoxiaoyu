@@ -207,7 +207,7 @@ export interface ApiTransport {
   // ========== Conversations ==========
   listConversations(): Promise<Conversation[]>;
   getConversation(id: string): Promise<Conversation | null>;
-  createConversation(data: { title?: string; modelId: string; providerId: string }): Promise<Conversation>;
+  createConversation(data: { title?: string; modelId: string; providerId: string; workspacePath?: string }): Promise<Conversation>;
   deleteConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;
 

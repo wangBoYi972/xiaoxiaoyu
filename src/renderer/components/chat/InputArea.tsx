@@ -1,6 +1,6 @@
 import api, { type SkillItem } from '../../../api';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Button, Dropdown, Image, Popover, Slider, Typography, Tooltip } from 'antd';
+import { Button, Dropdown, Image, Popover, Slider, Switch, Typography, Tooltip } from 'antd';
 import {
   SendOutlined,
   PauseCircleOutlined,
@@ -40,7 +40,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [temperature, setTemperature] = useState(0.7);
   const [showParams, setShowParams] = useState(false);
-  const [agentMode, setAgentMode] = useState(false);
+  const [agentMode, setAgentMode] = useState(true);
   const [masterOpen, setMasterOpen] = useState(false);
   const [skills, setSkills] = useState<SkillItem[]>(FALLBACK_SKILLS);
   const [selectedSkillId, setSelectedSkillId] = useState('coder');
@@ -48,7 +48,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
   const workspace = useWorkspaceStore((s) => s.workspace);
   const { messages, isStreaming, conversationId, addMessage, appendToLastMessage, appendThinking, setStreaming, setConversationId, setError } = useChatStore();
-  const { activeProviderId, activeModelId, availableModels } = useModelStore();
+  const { activeProviderId, activeModelId } = useModelStore();
   const { createConversation } = useConversationStore();
   const selectedSkill = skills.find((skill) => skill.id === selectedSkillId) || skills[0] || FALLBACK_SKILLS[0];
 
@@ -102,7 +102,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       if (newId) { convId = newId; setConversationId(newId); }
     }
     if (!convId) {
-      const c = await createConversation(finalText.slice(0, 50), activeModelId, activeProviderId);
+      const c = await createConversation(finalText.slice(0, 50), activeModelId, activeProviderId, useWorkspaceStore.getState().workspace?.path);
       convId = c.id;
       setConversationId(convId);
     }
@@ -171,19 +171,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       unsubscribeConfirm = subscribeAgentConfirm();
 
       const workspacePath = useWorkspaceStore.getState().workspace?.path;
-      const activeModel = availableModels.find((model) => model.id === activeModelId);
-      const canUseTools = !!activeModel?.supportsTools;
-      // 只有显式开启「代码大师」、已打开工作区且模型已验证支持工具时才允许 Agent 操作项目。
-      const effectiveAgentMode = agentMode && selectedSkill.id === 'coder' && canUseTools && !!workspacePath && !!isElectron;
-
-      if (agentMode && selectedSkill.id === 'coder' && !canUseTools) {
-        addMessage({
-          id: uuidv4(),
-          role: 'system',
-          content: '当前模型仅支持问答，未验证工具调用能力，已关闭代码协作。请选择支持工具调用的云端模型后再开启。',
-          createdAt: Math.floor(Date.now() / 1000),
-        });
-      }
+      const effectiveAgentMode = agentMode && !!activeModelId && !!workspacePath && !!isElectron;
 
 
       await api.sendChatMessage({
@@ -199,7 +187,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       });
       cleanupAll();
     } catch (err: any) { setError(err.message || '发送失败'); setStreaming(false); cleanupAll(); }
-  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, availableModels, temperature, onFirstSend, agentMode, selectedSkill]);
+  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, temperature, onFirstSend, agentMode, selectedSkill]);
 
   const handleSend = useCallback(() => {
     sendText(input);
@@ -236,7 +224,6 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       const result = await api.workspace.open();
       if (result.success && result.workspace) {
         useWorkspaceStore.getState().setWorkspace(result.workspace);
-        setAgentMode(false);
       }
     } catch {}
   }, []);
@@ -371,25 +358,17 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
                 domEvent.stopPropagation();
                 setMasterOpen(false);
                 const skill = skills.find((item) => item.id === key);
-                if (skill) {
-                  setSelectedSkillId(skill.id);
-                  if (skill.id !== 'coder') setAgentMode(false);
-                }
+                if (skill) setSelectedSkillId(skill.id);
               },
             }}
             dropdownRender={(menu) => (
-              <>
+              <div className="master-menu">
                 <div className="master-menu-title"><CodeOutlined /> 选择技能</div>
                 {menu}
-                {workspace && selectedSkill.id === 'coder' && (
-                  <button
-                    type="button"
-                    className="master-menu-agent-toggle"
-                    onClick={() => setAgentMode((enabled) => !enabled)}
-                  >
-                    {agentMode ? '关闭代码协作' : '开启代码协作'}
-                  </button>
-                )}
+                <div className="master-menu-agent-toggle" onClick={(event) => event.stopPropagation()}>
+                  <span>代码协作</span>
+                  <Switch size="small" checked={agentMode} onChange={setAgentMode} />
+                </div>
                 <div className="master-menu-footer">
                   {workspace ? (
                     <>
@@ -399,11 +378,11 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
                   ) : (
                     <span className="master-menu-path muted">未选择项目目录</span>
                   )}
-                  <span className={`master-menu-state ${selectedSkill.id === 'coder' && agentMode && workspace ? 'on' : ''}`}>
+                  <span className={`master-menu-state ${agentMode && workspace ? 'on' : ''}`}>
                     {selectedSkill.name}
                   </span>
                 </div>
-              </>
+              </div>
             )}
           >
             <button
@@ -412,7 +391,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             >
               <CodeOutlined />
               <span>{selectedSkill.name}</span>
-              {workspace && selectedSkill.id === 'coder' && <span className={`chip-state-dot ${agentMode ? 'on' : ''}`} />}
+              {workspace && <span className={`chip-state-dot ${agentMode ? 'on' : ''}`} />}
               <DownOutlined className="chip-caret" />
             </button>
           </Dropdown>

@@ -105,7 +105,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 对话管理
   listConversations: (userId?: number | string) => ipcRenderer.invoke('conv:list', userId),
   getConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:get', id, userId),
-  createConversation: (data: { title?: string; modelId: string; providerId: string; userId?: number | string }) =>
+  createConversation: (data: { title?: string; modelId: string; providerId: string; userId?: number | string; workspacePath?: string }) =>
     ipcRenderer.invoke('conv:create', data),
   deleteConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:delete', id, userId),
   renameConversation: (id: string, title: string, userId?: number | string) => ipcRenderer.invoke('conv:rename', id, title, userId),
@@ -159,6 +159,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  openAgentWindow: (workspacePath?: string) => ipcRenderer.invoke('window:open-agent', workspacePath),
+  openIdeWindow: () => ipcRenderer.invoke('window:open-ide'),
+  onAgentWorkspace: (callback: (workspacePath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, workspacePath: string) => callback(workspacePath);
+    ipcRenderer.on('agent-window:workspace', handler);
+    return () => ipcRenderer.removeListener('agent-window:workspace', handler);
+  },
 
   // 应用事件监听
   onNewChat: (callback: () => void) => {
