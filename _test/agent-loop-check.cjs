@@ -31,6 +31,7 @@ fs.writeFileSync(path.join(workspace, 'c.txt'), 'xxy');
 // ---- mock OpenAI 兼容服务 ----
 let requestCount = 0;
 let secondRequestHadToolResult = false;
+let secondRequestToolOrder = [];
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
@@ -43,15 +44,21 @@ const server = http.createServer((req, res) => {
       console.log(`第 1 次请求: ${parsed.messages.length} 条消息, tools=${(parsed.tools || []).length} 个`);
     } else {
       secondRequestHadToolResult = hasToolResult;
-      console.log(`第 2 次请求: ${parsed.messages.length} 条消息, 含 tool 结果 = ${hasToolResult}`);
+      // 一轮里发了 3 个只读工具：并发执行后，tool 消息必须按 toolCalls 顺序回传
+      secondRequestToolOrder = (parsed.messages || [])
+        .filter((m) => m.role === 'tool')
+        .map((m) => m.tool_call_id);
+      console.log(`第 2 次请求: ${parsed.messages.length} 条消息, 含 tool 结果 = ${hasToolResult}, 顺序 = ${secondRequestToolOrder.join(',')}`);
     }
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
 
     if (requestCount === 1) {
-      send({ choices: [{ delta: { role: 'assistant', content: '我先看一下目录。' } }] });
+      send({ choices: [{ delta: { role: 'assistant', content: '我先看一下目录和文件。' } }] });
       send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'list_dir', arguments: '{"path":"."}' } }] } }] });
+      send({ choices: [{ delta: { tool_calls: [{ index: 1, id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }] } }] });
+      send({ choices: [{ delta: { tool_calls: [{ index: 2, id: 'call_3', type: 'function', function: { name: 'read_file', arguments: '{"path":"b.txt"}' } }] } }] });
       send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
     } else {
       send({ choices: [{ delta: { role: 'assistant', content: '目录里有 3 个文件：a.txt、b.txt、c.txt。' } }] });
@@ -99,9 +106,18 @@ const server = http.createServer((req, res) => {
 
   ok('两轮模型请求都发生了', requestCount === 2, String(requestCount));
   ok('第二轮请求带回了 tool 结果消息', secondRequestHadToolResult);
-  ok('前端收到 tool-call 卡片', toolCalls.length === 1 && toolCalls[0].toolCall.name === 'list_dir', JSON.stringify(toolCalls));
-  ok('前端收到 tool-result（成功）', toolResults.length === 1 && toolResults[0].toolResult.success, JSON.stringify(toolResults).slice(0, 150));
-  ok('工具结果里真的有工作区文件', /a\.txt/.test(toolResults[0]?.toolResult?.output || ''), toolResults[0]?.toolResult?.output?.slice(0, 100));
+  ok('前端收到 3 个 tool-call 卡片', toolCalls.length === 3, JSON.stringify(toolCalls.map(c => c.toolCall.id)));
+  ok('tool-call 顺序与模型输出一致', toolCalls.map(c => c.toolCall.id).join(',') === 'call_1,call_2,call_3',
+    toolCalls.map(c => c.toolCall.id).join(','));
+  ok('并发执行后 tool 消息仍按原顺序回传', secondRequestToolOrder.join(',') === 'call_1,call_2,call_3',
+    secondRequestToolOrder.join(','));
+  ok('3 个工具都成功', toolResults.length === 3 && toolResults.every(r => r.toolResult.success),
+    JSON.stringify(toolResults.map(r => ({ id: r.toolResult.id, ok: r.toolResult.success }))));
+  ok('tool-result 顺序与 tool-call 一致', toolResults.map(r => r.toolResult.id).join(',') === 'call_1,call_2,call_3',
+    toolResults.map(r => r.toolResult.id).join(','));
+  ok('目录结果里真的有工作区文件', /a\.txt/.test(toolResults[0]?.toolResult?.output || ''), toolResults[0]?.toolResult?.output?.slice(0, 100));
+  ok('read_file 返回文件内容', /hello/.test(toolResults[1]?.toolResult?.output || '') && /world/.test(toolResults[2]?.toolResult?.output || ''),
+    `${toolResults[1]?.toolResult?.output?.slice(0, 40)} | ${toolResults[2]?.toolResult?.output?.slice(0, 40)}`);
   ok('第二轮文本是模型的最终总结', text.includes('3 个文件'), text.slice(0, 80));
   ok('done 只在最后出现一次', dones.length === 1 && chunks[chunks.length - 1].type === 'done', `done 数=${dones.length}`);
   ok('没有任何 error chunk', errors.length === 0, JSON.stringify(errors).slice(0, 150));

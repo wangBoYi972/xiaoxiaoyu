@@ -2,10 +2,18 @@
 // 所有文件操作被限制在工作区(cwd)内；命令执行需要用户确认
 import { exec } from 'child_process';
 import * as fs from 'fs/promises';
-import * as fsSync from 'fs';
 import path from 'path';
 import type { ToolDefinition } from '../../adapters/types';
 import { logger } from '../utils/logger';
+import { searchWorkspace } from './file-search';
+import { startProcess, readProcessOutput, killProcess, listProcesses } from './process-manager';
+import { webFetch, webSearch } from './web-tools';
+import { runDiagnostics, formatDiagnostics } from './diagnostics';
+import { applyEdit, planPatches, summarizePatches, type PatchOp } from './edit-utils';
+import { decidePermission, getPermissionConfig, checkSkillScope } from './permissions';
+import { loadSkills, getSkillBody, buildSkillGrant, describeSkillGrant, describeSkillScripts, skillAllowsTool, skillAllowsCommand, scriptCommand, type SkillGrant } from './skill-loader';
+import { getFileDiagnostics, getAffectedDiagnostics, isWarm, warmUp } from './ts-service';
+import type { AffectedResult } from './ts-service';
 
 export interface ToolContext {
   /** 工作区根目录（沙箱边界） */
@@ -14,6 +22,10 @@ export interface ToolContext {
   requestConfirm?: (title: string, detail: string, tool?: string) => Promise<boolean>;
   /** 本轮 Agent 改动检查点。写入前记下原文，供整轮撤销。 */
   checkpointId?: string;
+  /** 本轮已激活的技能授权（来自 SKILL.md 的 allowed-tools / allowed-commands） */
+  getActiveSkill?: () => SkillGrant | null;
+  /** 模型调用 use_skill 命中后登记授权；传 null 表示撤销上一个技能的授权 */
+  onSkillActivated?: (grant: SkillGrant | null) => void;
 }
 
 const MAX_OUTPUT_CHARS = 8 * 1024;
@@ -46,6 +58,139 @@ function decodeOutput(buf: Buffer): string {
 function truncate(text: string, max = MAX_OUTPUT_CHARS): string {
   if (text.length <= max) return text;
   return text.slice(0, max) + `\n... (已截断，总长 ${text.length} 字符)`;
+}
+
+interface AuthOutcome {
+  ok: boolean;
+  output?: string;
+}
+
+/**
+ * 统一的权限闸门：模式 + 规则 → 拒绝 / 免确认 / 弹窗确认。
+ * 所有有副作用的工具都必须过这一关，不要在各自函数里手写 requestConfirm。
+ */
+async function authorize(
+  ctx: ToolContext,
+  tool: string,
+  detail: string,
+  target?: string,
+  title?: string,
+): Promise<AuthOutcome> {
+  const decision = decidePermission({ tool, target, insideWorkspace: true });
+  if (!decision.allowed) {
+    return { ok: false, output: decision.reason || '当前权限模式不允许该操作' };
+  }
+  if (!decision.needsConfirm) return { ok: true };
+
+  // 技能声明的 allowed-tools：命中即免确认。
+  // 注意顺序——deny 规则和只读档在上面已经拦掉了，这里绕不过去。
+  const grant = ctx.getActiveSkill?.();
+  if (grant) {
+    // 命令类工具只认命令模式：Bash(echo:*) 不能顺带把任意命令都放行
+    if (tool === 'run_command' || tool === 'start_process') {
+      if (skillAllowsCommand(grant, String(target || ''))) return { ok: true };
+    } else if (skillAllowsTool(grant, tool)) {
+      return { ok: true };
+    }
+  }
+
+  if (!ctx.requestConfirm) return { ok: true };
+  const allowed = await ctx.requestConfirm(title || `确认操作：${tool}`, detail, tool);
+  return allowed ? { ok: true } : { ok: false, output: '用户拒绝了该操作' };
+}
+
+/**
+ * 跨文件诊断结果的分层呈现。
+ *
+ * 为什么分层：2 层诊断会把「远处文件本来就有的错误」一起捞回来。
+ * 如果平铺给模型，它往往会去修那些跟本轮改动无关的文件——既浪费迭代，
+ * 又可能把别人正常工作的代码改坏。所以：
+ *   distance=1（直接引用方）→ 明细，这是最可能被我改坏的
+ *   distance≥2（间接引用方）→ 少量给明细，多了只给摘要
+ */
+function summarizeAffected(affected: AffectedResult, detailLimit = 10): string {
+  const near = affected.diagnostics.filter((d) => (d.distance ?? 1) <= 1);
+  const far = affected.diagnostics.filter((d) => (d.distance ?? 1) > 1);
+  const fmt = (d: typeof affected.diagnostics[number]) =>
+    `  ${d.file}:${d.line}:${d.column} TS${d.code} ${d.message}`;
+  const parts: string[] = [];
+
+  if (near.length > 0) {
+    parts.push(
+      `直接引用方：${near.length} 个错误（最可能由本次改动引起）\n`
+      + near.slice(0, detailLimit).map(fmt).join('\n')
+      + (near.length > detailLimit ? `\n  …(还有 ${near.length - detailLimit} 条)` : ''),
+    );
+  }
+
+  if (far.length > 0) {
+    if (far.length <= 3) {
+      parts.push(`间接引用方：${far.length} 个错误\n${far.map(fmt).join('\n')}`);
+    } else {
+      const byFile = new Map<string, number>();
+      for (const d of far) byFile.set(d.file, (byFile.get(d.file) ?? 0) + 1);
+      const rows = [...byFile.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([file, n]) => `  ${file} → ${n} 个`);
+      parts.push(
+        `间接引用方：${byFile.size} 个文件共 ${far.length} 个错误。`
+        + '这些很可能是仓库里原本就存在的问题，**不要主动去改**，除非能确认是本轮改动引起的：\n'
+        + rows.join('\n')
+        + (byFile.size > 8 ? `\n  …(还有 ${byFile.size - 8} 个文件)` : ''),
+      );
+    }
+  }
+
+  if (parts.length === 0) return '';
+  const skipped = affected.skipped > 0 ? `\n（另有 ${affected.skipped} 个引用文件因预算未检查）` : '';
+  return `${parts.join('\n\n')}${skipped}`;
+}
+
+/**
+ * 写入后回灌诊断。
+ * 语言服务没预热时不阻塞：触发预热并提示模型稍后确认。
+ */
+function diagnosticsAfterEdit(ctx: ToolContext, relFiles: string[], maxFiles = 3): string {
+  const targets = relFiles
+    .filter((f) => /\.(ts|tsx|mts|cts)$/i.test(f))
+    .slice(0, maxFiles);
+  if (targets.length === 0) return '';
+
+  if (!isWarm(ctx.cwd)) {
+    warmUp(ctx.cwd);
+    return '\n\n(类型检查正在后台预热，稍后可用 run_diagnostics file=... 确认)';
+  }
+
+  const lines: string[] = [];
+  let count = 0;
+  for (const file of targets) {
+    const result = getFileDiagnostics(ctx.cwd, file);
+    if (!result.available || result.diagnostics.length === 0) continue;
+    count += result.diagnostics.length;
+    lines.push(...result.diagnostics.slice(0, 5).map((d) =>
+      `  ${d.file}:${d.line}:${d.column} TS${d.code} ${d.message}`,
+    ));
+  }
+  if (count > 0) {
+    return `\n\n⚠ 该文件现在有 ${count} 个类型错误，请修复后再继续：\n${lines.join('\n')}`;
+  }
+
+  // 自己干净还不够：改了导出签名会把引用方改坏，错误只出现在别的文件里。
+  // 查 2 层：a → b → c，只看直接引用者会漏掉 c。层数不往上调：3 层以上
+  // 在 2000 文件级仓库里只是把远处的存量错误捞回来，慢且误导。
+  const affected = getAffectedDiagnostics(ctx.cwd, targets[0], { maxFiles: 8, depth: 2, budgetMs: 1_800 });
+  if (affected.available && affected.diagnostics.length > 0) {
+    const summary = summarizeAffected(affected, 8);
+    if (!summary) return '';
+    return [
+      `\n\n⚠ ${targets[0]} 自身没有错误，但引用它的 ${affected.checkedFiles.length} 个文件里有错误：`,
+      summary,
+      '只修与本次改动相关的；确认全量时运行 run_diagnostics。',
+    ].filter(Boolean).join('\n');
+  }
+
+  return '';
 }
 
 function previewChange(filePath: string, before: string | null, after: string): string {
@@ -144,26 +289,153 @@ export function getBuiltinToolDefinitions(): ToolDefinition[] {
       },
     },
     {
+      name: 'apply_patch',
+      description: `一次提交多个文件的改动，全部成功才落盘（原子）。跨文件重构、"改 A 的接口 + 改 B 的调用方"必须用它，不要分多次 edit_file。
+每个 patch：{ path, op?: "replace"|"create"|"delete", old_string?, new_string?, replace_all? }，op 默认 replace。
+空白容错：缩进/行尾空格/CRLF 差异会自动匹配；但内容必须一致。任一 patch 失败则整批不写。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          patches: {
+            type: 'array',
+            description: '按顺序应用的补丁，最多 20 个文件',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string', description: '相对工作区的路径' },
+                op: { type: 'string', enum: ['replace', 'create', 'delete'], description: '默认 replace' },
+                old_string: { type: 'string', description: 'replace 时必填：要被替换的原文' },
+                new_string: { type: 'string', description: 'replace/create 时必填：替换后的内容' },
+                replace_all: { type: 'boolean', description: '替换所有匹配（仅精确匹配时可用）' },
+              },
+              required: ['path'],
+            },
+          },
+        },
+        required: ['patches'],
+      },
+    },
+    {
       name: 'run_command',
-      description: `在项目根目录执行 shell 命令（Windows 使用 cmd /c）。用于构建、测试、git、安装依赖等。执行前会请求用户确认。禁止交互式命令。`,
+      description: `在项目根目录执行 shell 命令（Windows 使用 cmd /c）。用于构建、测试、git、安装依赖等。执行前会请求用户确认。禁止交互式命令。
+需要长期运行的东西（dev server、watch、npm run dev）不要用它——用 start_process，否则会一直阻塞到超时。
+cwd 传相对工作区的目录（如技能目录），不要自己拼绝对路径。`,
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: '要执行的命令' },
+          cwd: { type: 'string', description: '工作目录（相对工作区），默认工作区根目录' },
           timeout_ms: { type: 'number', description: '超时毫秒数，默认 120000，上限 300000' },
         },
         required: ['command'],
       },
     },
     {
-      name: 'search_files',
-      description: '在工作区内搜索：query 匹配文件名；content 匹配文件内容（返回命中的文件与行）。二选一。',
+      name: 'start_process',
+      description: `在后台启动一个常驻进程并立即返回（dev server、文件监听、长任务）。不会阻塞，进程会一直活着直到 kill_process 或应用退出。
+启动后用 read_process_output 读日志；确认服务起来后再做别的事。`,
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: '文件名关键字（模糊匹配）' },
-          content: { type: 'string', description: '内容关键字（大小写不敏感）' },
+          command: { type: 'string', description: '要执行的命令，例如 npm run dev' },
+          cwd: { type: 'string', description: '工作目录（相对工作区），默认工作区根目录' },
+          env: { type: 'object', description: '额外环境变量，例如 {"PORT":"5173"}' },
+        },
+        required: ['command'],
+      },
+    },
+    {
+      name: 'read_process_output',
+      description: '读取后台进程的输出。默认只返回上次读取之后的增量；wait_ms 可等待新输出（最长 30 秒），适合等编译完成或服务就绪。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'start_process 返回的进程 id' },
+          offset: { type: 'number', description: '读取起点偏移，通常填上次返回的 nextOffset，可选' },
+          tail: { type: 'number', description: '只取末尾 N 个字符，可选' },
+          wait_ms: { type: 'number', description: '等待新输出的毫秒数，可选，上限 30000' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'kill_process',
+      description: '终止一个后台进程（连同它派生的子进程）。任务结束或端口被占用时务必清理。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '进程 id' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'list_processes',
+      description: '列出当前工作区启动的后台进程及其状态（运行中/已退出/退出码）。',
+      parameters: { type: 'object', properties: {} },
+    },
+    {
+      name: 'web_fetch',
+      description: '抓取一个网页或 JSON 接口并转成纯文本。用于查官方文档、API 说明、报错含义、版本变更。返回正文（已去标签、已截断）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '完整 http/https 地址' },
+          max_chars: { type: 'number', description: '最多返回多少字符，默认 24000' },
+        },
+        required: ['url'],
+      },
+    },
+    {
+      name: 'web_search',
+      description: '联网搜索（Bing，失败自动切 DuckDuckGo），返回标题、链接、摘要。用于不确定该看哪个文档时。搜到链接后可用 web_fetch 读正文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '搜索词，越具体越好' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'run_diagnostics',
+      description: '运行类型检查 / lint（项目 typecheck、lint 脚本，或本地 tsc），把错误列出来。改完代码后必须调用它验证，不要假设改对了。检查单个文件时会顺带检查引用它的文件，能发现「改了签名把别处改坏」的跨文件错误。',
+      parameters: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: '只关心某个文件时填它的路径，可选；省略则返回项目级结果' },
+          affected: { type: 'boolean', description: '检查单文件时是否连带检查引用它的文件，默认 true' },
+          depth: { type: 'number', description: '跨文件检查的层数 1-3，默认 2（a→b→c 的链式改动需要 2 层）。3 层只在明确怀疑远端受影响时用，会更慢且可能带出无关的存量错误' },
+        },
+      },
+    },
+    {
+      name: 'list_skills',
+      description: '列出本机与本项目注册的技能（名称、用途、触发条件）。做不确定的专门任务前先看一眼有没有对应技能。',
+      parameters: { type: 'object', properties: {} },
+    },
+    {
+      name: 'use_skill',
+      description: '取回某个技能的完整说明（步骤、脚本、注意事项），之后按说明执行。技能目录里的脚本可用 run_command 运行。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '技能 id 或名称，来自 list_skills / 系统提示词里的技能目录' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'search_files',
+      description: '在工作区内搜索。三种用法：query 匹配文件名子串；content 匹配文件内容；glob 按通配符过滤（如 **/*.ts）。会遵守 .gitignore。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '文件名/路径关键字（模糊匹配）' },
+          content: { type: 'string', description: '文件内容关键字（默认大小写不敏感）' },
+          glob: { type: 'string', description: '通配符过滤，例如 **/*.{ts,tsx}，可选' },
           path: { type: 'string', description: '搜索起点目录，默认工作区根目录' },
+          case_sensitive: { type: 'boolean', description: '内容匹配是否区分大小写，默认 false' },
         },
       },
     },
@@ -252,6 +524,9 @@ export function isBuiltinTool(name: string): boolean {
     'list_dir', 'read_file', 'write_file', 'edit_file',
     'run_command', 'search_files', 'search_codebase', 'build_codebase_index',
     'git_status', 'git_diff', 'git_log', 'git_commit', 'git_create_branch',
+    'start_process', 'read_process_output', 'kill_process', 'list_processes',
+    'web_fetch', 'web_search', 'run_diagnostics',
+    'apply_patch', 'list_skills', 'use_skill',
   ].includes(name);
 }
 
@@ -263,6 +538,16 @@ export async function executeBuiltinTool(
   ctx: ToolContext
 ): Promise<{ success: boolean; output: string }> {
   try {
+    // 技能范围闸门：放在最前面，覆盖所有内置工具。
+    // 全局权限（deny / 只读档）不受影响——这里只按技能声明的白名单收窄。
+    const scopeTarget = (name === 'run_command' || name === 'start_process')
+      ? String(args.command || '')
+      : undefined;
+    const scope = checkSkillScope(ctx.getActiveSkill?.() || null, name, scopeTarget);
+    if (!scope.allowed) {
+      return { success: false, output: scope.reason || '当前技能授权范围不允许该操作' };
+    }
+
     switch (name) {
       case 'list_dir': return await toolListDir(ctx, args);
       case 'read_file': return await toolReadFile(ctx, args);
@@ -277,6 +562,16 @@ export async function executeBuiltinTool(
       case 'git_log': return await toolGitLog(ctx, args);
       case 'git_commit': return await toolGitCommit(ctx, args);
       case 'git_create_branch': return await toolGitCreateBranch(ctx, args);
+      case 'start_process': return await toolStartProcess(ctx, args);
+      case 'read_process_output': return await toolReadProcessOutput(args);
+      case 'kill_process': return toolKillProcess(ctx, args);
+      case 'list_processes': return toolListProcesses(ctx);
+      case 'web_fetch': return await toolWebFetch(args);
+      case 'web_search': return await toolWebSearch(args);
+      case 'run_diagnostics': return await toolRunDiagnostics(ctx, args);
+      case 'apply_patch': return await toolApplyPatch(ctx, args);
+      case 'list_skills': return toolListSkills(ctx);
+      case 'use_skill': return toolUseSkill(ctx, args);
       default: return { success: false, output: `未知工具: ${name}` };
     }
   } catch (e: any) {
@@ -330,10 +625,8 @@ async function toolWriteFile(ctx: ToolContext, args: any) {
   try { before = await fs.readFile(filePath, 'utf8'); } catch (error: any) {
     if (error?.code !== 'ENOENT') throw error;
   }
-  if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(args.path, before, args.content), 'write_file');
-    if (!allowed) return { success: false, output: '用户拒绝了文件改动' };
-  }
+  const auth = await authorize(ctx, 'write_file', previewChange(args.path, before, args.content), filePath, '应用文件改动');
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了文件改动' };
   if (ctx.checkpointId) {
     const { rememberBeforeWrite } = await import('./checkpoints');
     await rememberBeforeWrite(ctx.checkpointId, filePath, before);
@@ -341,7 +634,10 @@ async function toolWriteFile(ctx: ToolContext, args: any) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await writeAtomically(filePath, args.content);
   logger.info(`Agent 写入文件: ${filePath}`);
-  return { success: true, output: `已写入 ${args.path}（${args.content.length} 字符）` };
+  return {
+    success: true,
+    output: `已写入 ${args.path}（${args.content.length} 字符）${diagnosticsAfterEdit(ctx, [args.path])}`,
+  };
 }
 
 async function toolEditFile(ctx: ToolContext, args: any) {
@@ -353,33 +649,70 @@ async function toolEditFile(ctx: ToolContext, args: any) {
   const filePath = resolveSafe(ctx.cwd, p);
   const content = await fs.readFile(filePath, 'utf8');
 
-  const count = content.split(oldStr).length - 1;
-  if (count === 0) {
-    throw new Error('old_string 在文件中未找到（需与文件内容精确匹配，注意空白字符）');
-  }
-  if (count > 1 && !args.replace_all) {
-    throw new Error(`old_string 出现 ${count} 次，不唯一。请提供更长的上下文片段，或设置 replace_all=true`);
-  }
+  // 精确 → 换行符 → 行尾空白 → 忽略缩进，逐级降级；内容本身必须一致
+  const result = applyEdit(content, oldStr, newStr, args.replace_all === true);
+  if (!result.ok) return { success: false, output: result.error || '编辑失败' };
+  const updated = result.content!;
 
-  const updated = args.replace_all
-    ? content.split(oldStr).join(newStr)
-    : content.replace(oldStr, newStr);
-  if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(p, content, updated), 'edit_file');
-    if (!allowed) return { success: false, output: '用户拒绝了文件改动' };
-  }
+  const auth = await authorize(ctx, 'edit_file', previewChange(p, content, updated), filePath, '应用文件改动');
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了文件改动' };
+
   if (ctx.checkpointId) {
     const { rememberBeforeWrite } = await import('./checkpoints');
     await rememberBeforeWrite(ctx.checkpointId, filePath, content);
   }
   await writeAtomically(filePath, updated);
-  logger.info(`Agent 编辑文件: ${filePath}`);
-  return { success: true, output: `已编辑 ${p}（替换 ${args.replace_all ? count : 1} 处）` };
+  logger.info(`Agent 编辑文件: ${filePath}（匹配策略 ${result.strategy}）`);
+  const how = result.strategy === 'exact' ? '' : `（按 ${result.strategy} 容错匹配）`;
+  return { success: true, output: `已编辑 ${p}${how}${diagnosticsAfterEdit(ctx, [p])}` };
+}
+
+async function toolApplyPatch(ctx: ToolContext, args: any) {
+  const ops: PatchOp[] = Array.isArray(args.patches) ? args.patches : [];
+  if (ops.length === 0) throw new Error('patches 不能为空');
+  if (ops.length > 20) throw new Error('单次补丁最多 20 个文件，请分批提交');
+
+  // 先全量校验，任何一个不合法就整批不写
+  const plan = await planPatches(ops, (p) => resolveSafe(ctx.cwd, p));
+  if (!plan.ok) {
+    const idx = typeof plan.failedIndex === 'number' ? `第 ${plan.failedIndex + 1} 个文件：` : '';
+    return {
+      success: false,
+      output: `补丁未应用（整批回滚，没有写入任何文件）。${idx}${plan.error}`,
+    };
+  }
+
+  const auth = await authorize(ctx, 'apply_patch', summarizePatches(plan.patches), plan.patches[0]?.absPath, '应用文件改动（批量）');
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了这批改动' };
+
+  if (ctx.checkpointId) {
+    const { rememberBeforeWrite } = await import('./checkpoints');
+    for (const patch of plan.patches) {
+      await rememberBeforeWrite(ctx.checkpointId, patch.absPath, patch.before);
+    }
+  }
+
+  const done: string[] = [];
+  for (const patch of plan.patches) {
+    if (patch.how === 'delete') {
+      await fs.unlink(patch.absPath);
+      done.push(`删除 ${patch.relPath}`);
+      continue;
+    }
+    await fs.mkdir(path.dirname(patch.absPath), { recursive: true });
+    await writeAtomically(patch.absPath, patch.after);
+    done.push(`${patch.how === 'create' ? '新建' : '修改'} ${patch.relPath}`);
+  }
+  logger.info(`Agent 应用补丁：${done.join('，')}`);
+  const diag = diagnosticsAfterEdit(ctx, plan.patches.map((p) => p.relPath));
+  return { success: true, output: `已应用 ${done.length} 个文件改动：\n${done.join('\n')}${diag}` };
 }
 
 async function toolRunCommand(ctx: ToolContext, args: any) {
   const command = String(args.command || '').trim();
   if (!command) throw new Error('缺少 command 参数');
+  // 技能脚本 / monorepo 子包需要在自己的目录里跑，路径仍受工作区沙箱约束
+  const cwd = resolveSafe(ctx.cwd, args.cwd || '.');
 
   // 交互式/危险命令拦截
   const blocked = /^\s*(ssh|telnet|sudo|su\s|shutdown|restart|format|diskpart)\b/i.test(command)
@@ -388,19 +721,15 @@ async function toolRunCommand(ctx: ToolContext, args: any) {
     return { success: false, output: '该命令被安全策略拦截（交互式或高危命令）' };
   }
 
-  // 用户确认
-  if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('执行终端命令', command, 'run_command');
-    if (!allowed) {
-      return { success: false, output: '用户拒绝了该命令的执行' };
-    }
-  }
+  // 权限闸门：模式 / 规则 / 弹窗
+  const auth = await authorize(ctx, 'run_command', command, command, '执行终端命令');
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了该命令的执行' };
 
   const timeout = Math.min(300_000, Math.max(5_000, parseInt(args.timeout_ms, 10) || CMD_TIMEOUT_MS));
 
   return await new Promise<{ success: boolean; output: string }>((resolve) => {
     exec(command, {
-      cwd: path.resolve(ctx.cwd),
+      cwd,
       timeout,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
@@ -427,64 +756,241 @@ async function toolRunCommand(ctx: ToolContext, args: any) {
   });
 }
 
-interface SearchHit { file: string; line?: number; text: string }
-
 async function toolSearchFiles(ctx: ToolContext, args: any) {
-  const query = String(args.query || args.content || '').trim();
-  if (!query) throw new Error('缺少 query 或 content 参数');
-  const searchContent = !!args.content && !args.query;
+  const query = String(args.query || '').trim();
+  const content = String(args.content || '').trim();
+  if (!query && !content) throw new Error('缺少 query 或 content 参数');
   const root = resolveSafe(ctx.cwd, args.path || '.');
-  const lower = query.toLowerCase();
-  const hits: SearchHit[] = [];
-  const MAX_HITS = 60;
 
-  async function walk(dir: string, depth: number): Promise<void> {
-    if (depth > 8 || hits.length >= MAX_HITS) return;
-    let entries: fsSync.Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch { return; }
-    for (const entry of entries) {
-      if (hits.length >= MAX_HITS) return;
-      if (IGNORED_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      const rel = path.relative(root, full) || entry.name;
-      if (entry.isDirectory()) {
-        await walk(full, depth + 1);
-      } else {
-        if (!searchContent && entry.name.toLowerCase().includes(lower)) {
-          hits.push({ file: rel, text: '' });
-          continue;
-        }
-        // 内容搜索只查文本类小文件
-        if (searchContent && entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          const textExts = new Set(['.ts', '.tsx', '.js', '.jsx', '.json', '.md', '.txt', '.css', '.less', '.scss', '.html', '.vue', '.py', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.yml', '.yaml', '.toml', '.sh', '.bat', '.sql', '.xml']);
-          if (!textExts.has(ext)) continue;
-          try {
-            const stat = await fs.stat(full);
-            if (stat.size > 512 * 1024) continue;
-            const content = await fs.readFile(full, 'utf8');
-            const lines = content.split('\n');
-            for (let i = 0; i < lines.length; i++) {
-              if (lines[i].toLowerCase().includes(lower)) {
-                hits.push({ file: rel, line: i + 1, text: lines[i].trim().slice(0, 200) });
-                if (hits.length >= MAX_HITS) break;
-              }
-            }
-          } catch { /* 二进制或读取失败，跳过 */ }
-        }
-      }
-    }
+  const result = await searchWorkspace({
+    root,
+    content: content || undefined,
+    name: query || undefined,
+    glob: args.glob ? String(args.glob) : undefined,
+    caseSensitive: args.case_sensitive === true || args.case_sensitive === 'true',
+    maxHits: 80,
+  });
+
+  if (result.hits.length === 0) {
+    return {
+      success: true,
+      output: `(未找到匹配项，已扫描 ${result.scannedFiles} 个文件${args.glob ? `，glob=${args.glob}` : ''})`,
+    };
   }
 
-  await walk(root, 0);
-
-  if (hits.length === 0) return { success: true, output: '(未找到匹配项)' };
-  const lines = hits.map(h =>
-    h.line ? `${h.file}:${h.line}: ${h.text}` : h.file
+  const lines = result.hits.map((h) =>
+    h.line ? `${h.file}:${h.line}: ${h.text}` : h.file,
   );
-  return { success: true, output: truncate(lines.join('\n')) };
+  const footer = result.reason ? `\n... (${result.reason})` : '';
+  return {
+    success: true,
+    output: truncate(lines.join('\n') + footer, MAX_OUTPUT_CHARS + 4096),
+  };
+}
+
+// ============ 后台进程 ============
+
+async function toolStartProcess(ctx: ToolContext, args: any) {
+  const command = String(args.command || '').trim();
+  if (!command) throw new Error('缺少 command 参数');
+  const dir = resolveSafe(ctx.cwd, args.cwd || '.');
+  const env = args.env && typeof args.env === 'object'
+    ? Object.fromEntries(Object.entries(args.env).map(([k, v]) => [k, String(v)]))
+    : undefined;
+
+  const auth = await authorize(
+    ctx,
+    'start_process',
+    `命令：${command}\n目录：${dir}\n\n进程会持续运行，直到被终止或应用退出。`,
+    command,
+    '启动后台进程',
+  );
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了启动该进程' };
+
+  const info = startProcess(command, { cwd: dir, env });
+  await new Promise((r) => setTimeout(r, 400));
+  const initial = await readProcessOutput(info.id, { offset: 0, tail: 2000 });
+
+  return {
+    success: true,
+    output: [
+      `已启动进程 ${info.id}（pid=${info.pid}，状态 ${info.status}）`,
+      `命令：${command}`,
+      initial.output.trim() ? `初始输出：\n${initial.output.trim()}` : '(暂无输出，稍后用 read_process_output 读取)',
+      `提示：读取日志用 read_process_output {id:"${info.id}", wait_ms:2000}；结束后用 kill_process 清理。`,
+    ].join('\n'),
+  };
+}
+
+async function toolReadProcessOutput(args: any) {
+  const id = String(args.id || '').trim();
+  if (!id) throw new Error('缺少 id 参数');
+  const r = await readProcessOutput(id, {
+    offset: typeof args.offset === 'number' ? args.offset : undefined,
+    tail: typeof args.tail === 'number' ? args.tail : undefined,
+    waitMs: typeof args.wait_ms === 'number' ? args.wait_ms : undefined,
+  });
+  if (!r.ok || !r.info) return { success: false, output: r.message || '读取失败' };
+
+  const head = `进程 ${id}：${r.info.status}${r.info.exitCode != null ? `（exit=${r.info.exitCode}）` : ''}，累计 ${r.info.totalChars} 字符`;
+  const body = r.output.trim() || '(没有新输出)';
+  return {
+    success: true,
+    output: truncate(`${head}\n${body}\n[nextOffset=${r.nextOffset}]`),
+  };
+}
+
+function toolKillProcess(ctx: ToolContext, args: any) {
+  const id = String(args.id || '').trim();
+  if (!id) throw new Error('缺少 id 参数');
+  const decision = decidePermission({ tool: 'kill_process', target: id, insideWorkspace: true });
+  if (!decision.allowed) return { success: false, output: decision.reason || '当前权限模式不允许终止进程' };
+  const r = killProcess(id);
+  return { success: r.ok, output: r.message };
+}
+
+function toolListProcesses(ctx: ToolContext) {
+  const list = listProcesses(ctx.cwd);
+  if (list.length === 0) return { success: true, output: '(当前工作区没有后台进程)' };
+  const lines = list.map((p) => {
+    const state = p.status === 'running'
+      ? '运行中'
+      : `已结束${p.exitCode != null ? ` code=${p.exitCode}` : ''}`;
+    return `- ${p.id} [${state}] pid=${p.pid ?? '?'} 输出 ${p.totalChars} 字符 · ${p.command}`;
+  });
+  return { success: true, output: lines.join('\n') };
+}
+
+// ============ 联网 ============
+
+async function toolWebFetch(args: any) {
+  const url = String(args.url || '').trim();
+  if (!url) throw new Error('缺少 url 参数');
+  const maxChars = Math.max(2_000, Math.min(60_000, Number(args.max_chars) || 24_000));
+  const result = await webFetch(url, maxChars);
+  const head = [
+    `URL: ${result.url}`,
+    result.title ? `标题: ${result.title}` : '',
+    `类型: ${result.contentType}`,
+  ].filter(Boolean).join('\n');
+  return {
+    success: true,
+    output: truncate(`${head}\n\n${result.text}`, maxChars + 600),
+  };
+}
+
+async function toolWebSearch(args: any) {
+  const query = String(args.query || '').trim();
+  if (!query) throw new Error('缺少 query 参数');
+  const { items, engine } = await webSearch(query);
+  const lines = items.map((item, i) =>
+    `${i + 1}. ${item.title}\n   ${item.url}${item.snippet ? `\n   ${item.snippet}` : ''}`,
+  );
+  return {
+    success: true,
+    output: `搜索「${query}」（来源 ${engine}，${items.length} 条）：\n${lines.join('\n')}\n\n提示：需要正文就用 web_fetch 打开其中链接。`,
+  };
+}
+
+// ============ 诊断 ============
+
+async function toolRunDiagnostics(ctx: ToolContext, args: any) {
+  const file = args.file ? String(args.file) : undefined;
+  // 默认查 2 层：a → b → c 的链式改动，只看直接引用者会把 c 漏掉
+  const depth = Math.max(1, Math.min(3, parseInt(args.depth, 10) || 2));
+
+  // 单文件走 Language Service：几十毫秒，能做到「改完立刻知道」
+  if (file) {
+    const precise = getFileDiagnostics(ctx.cwd, file);
+    if (precise.available) {
+      const wantAffected = args.affected !== false;
+      const affected = wantAffected
+        ? getAffectedDiagnostics(ctx.cwd, file, { maxFiles: 14, depth, budgetMs: 2_500 })
+        : null;
+      const affectedDiags = affected?.diagnostics || [];
+
+      if (precise.diagnostics.length === 0 && affectedDiags.length === 0) {
+        const extra = affected && affected.checkedFiles.length > 0
+          ? `，引用它的 ${affected.checkedFiles.length} 个文件也没有错误`
+          : '';
+        return {
+          success: true,
+          output: `${file} 没有类型错误${extra}（Language Service，${precise.durationMs + (affected?.durationMs || 0)}ms）`,
+        };
+      }
+
+      const blocks: string[] = [];
+      if (precise.diagnostics.length > 0) {
+        const lines = precise.diagnostics.slice(0, 40).map((d) =>
+          `  ${d.file}:${d.line}:${d.column}  TS${d.code} ${d.message}`,
+        );
+        const more = precise.diagnostics.length > 40 ? `\n  …(还有 ${precise.diagnostics.length - 40} 条)` : '';
+        blocks.push(`${file} 有 ${precise.diagnostics.length} 个错误：\n${lines.join('\n')}${more}`);
+      }
+      if (affectedDiags.length > 0 && affected) {
+        const summary = summarizeAffected(affected, 20);
+        if (summary) {
+          blocks.push(
+            `引用它的 ${affected.checkedFiles.length} 个文件里有 ${affectedDiags.length} 个错误`
+            + `${affected.skipped > 0 ? `（另有 ${affected.skipped} 个引用文件未检查）` : ''}：\n`
+            + summary,
+          );
+        }
+      }
+      return {
+        success: true,
+        output: `${blocks.join('\n\n')}\n\n（Language Service，${precise.durationMs + (affected?.durationMs || 0)}ms）`,
+      };
+    }
+    // LS 不可用时不直接失败，回落到项目级 tsc（下面继续）
+  }
+
+  const report = await runDiagnostics(ctx.cwd, { file });
+  // 工具本身执行成功；报告里有没有错误由文本表达，避免被上层当成「工具挂了」
+  return { success: true, output: formatDiagnostics(report) };
+}
+
+// ============ 技能 ============
+
+function toolListSkills(ctx: ToolContext) {
+  const skills = loadSkills(ctx.cwd);
+  if (skills.length === 0) {
+    return {
+      success: true,
+      output: '(没有注册任何技能。可在 userData/skills 或项目 .xxy/skills 下放 SKILL.md)',
+    };
+  }
+  const lines = skills.map((s) => {
+    const trigger = s.whenToUse ? `\n    适用：${s.whenToUse}` : '';
+    return `- ${s.id}（${s.name}）：${s.description}${trigger}`;
+  });
+  return { success: true, output: `共 ${skills.length} 个技能：\n${lines.join('\n')}` };
+}
+
+function toolUseSkill(ctx: ToolContext, args: any) {
+  const id = String(args.id || '').trim();
+  if (!id) throw new Error('缺少 id 参数');
+  const result = getSkillBody(id, ctx.cwd);
+  if (!result.ok || !result.skill) return { success: false, output: result.error || '技能不存在' };
+
+  // 技能自带的授权声明：命中后本轮这些工具/命令不再逐次弹窗
+  const grant = buildSkillGrant(result.skill);
+  ctx.onSkillActivated?.(grant);
+
+  return {
+    success: true,
+    output: [
+      `# 技能：${result.skill.name}（${result.skill.id}）`,
+      `来源：${result.skill.source} · ${result.skill.filePath}`,
+      '',
+      result.body || '(该技能没有正文)',
+      '',
+      '## 本技能的授权范围',
+      describeSkillGrant(grant),
+      '',
+      describeSkillScripts(result.skill, ctx.cwd),
+    ].join('\n'),
+  };
 }
 
 // ============ 语义检索（RAG）============
@@ -629,10 +1135,14 @@ async function toolGitCommit(ctx: ToolContext, args: any): Promise<{ success: bo
   if (!staged.output.trim()) return { success: true, output: '(没有可提交的改动)' };
 
   const safeMsg = message.replace(/[\r\n"]+/g, ' ').slice(0, 200);
-  if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('Git 提交', `提交 ${staged.output.split('\n').length} 个文件：\n${staged.output}\n\n提交信息：${safeMsg}`, 'git_commit');
-    if (!allowed) return { success: false, output: '用户拒绝了这次提交' };
-  }
+  const auth = await authorize(
+    ctx,
+    'git_commit',
+    `提交 ${staged.output.split('\n').length} 个文件：\n${staged.output}\n\n提交信息：${safeMsg}`,
+    safeMsg,
+    'Git 提交',
+  );
+  if (!auth.ok) return { success: false, output: auth.output || '用户拒绝了这次提交' };
   const commit = await runGit(`commit -m "${safeMsg}"`, ctx.cwd);
   if (!commit.ok) return { success: false, output: `git commit 失败: ${commit.output}` };
   const hash = await runGit('rev-parse --short HEAD', ctx.cwd);

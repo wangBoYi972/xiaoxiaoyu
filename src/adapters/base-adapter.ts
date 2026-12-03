@@ -72,8 +72,36 @@ export abstract class BaseModelAdapter {
     });
   }
 
-  /** POST 请求并返回 Response（流式） */
+  /**
+   * POST 请求并返回 Response（流式）。
+   * 带指数退避重试：429 / 5xx / 网络抖动是最常见的失败，直接把整轮对话打断代价太大。
+   * 只在「流还没开始消费」时重试，因此不会重复输出已经吐给用户的内容。
+   */
   protected async fetchStream(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+    const maxAttempts = 3;
+    for (let attempt = 1; ; attempt++) {
+      if (signal?.aborted) throw new Error('请求已被用户中止');
+      try {
+        return await this.fetchStreamOnce(url, body, signal);
+      } catch (error: any) {
+        const message = String(error?.message || error);
+        const status = Number((/^\[(\d{3})\]/.exec(message) || [])[1] || 0);
+        const retryable = !error?.name?.includes('Abort')
+          && !signal?.aborted
+          && (
+            status === 408 || status === 409 || status === 429 || status >= 500
+            || /timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|terminated/i.test(message)
+          );
+        if (!retryable || attempt >= maxAttempts) throw error;
+
+        const delay = Math.min(8_000, 600 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 300);
+        console.warn(`[adapter] 请求失败（${status || '网络错误'}），${delay}ms 后第 ${attempt + 1} 次重试：${message.slice(0, 120)}`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  private async fetchStreamOnce(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const headers = this.buildHeaders();
     const bodyStr = JSON.stringify(body);
 

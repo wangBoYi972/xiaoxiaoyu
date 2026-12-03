@@ -12,7 +12,7 @@ import { beginCheckpoint } from '../agent/checkpoints';
 import { emptyUsage, addUsage } from '../agent/usage';
 import { recordTokenUsage, summarizeTokenUsage } from '../store/usage-log';
 import { getAgentState, setActiveConversation, clearAgentState, approvePlan } from '../agent/agent-state';
-import { compactMessages } from '../agent/compact';
+import { compactForModel } from '../agent/compact';
 import type { PermissionGrant, PermissionRequestPayload, RiskLevel } from '../../shared/agent-types';
 import { isWorkspaceApproved } from './file.ipc';
 import {
@@ -108,15 +108,17 @@ function makeConfirmer(sender: Electron.WebContents): (title: string, detail: st
  * 上下文压缩：超出预算时把较早的对话压成一条结构化摘要，
  * 而不是直接丢弃（旧行为会让模型忘记已确认的决定，反复返工）。
  */
-function prepareMessages(messages: any[], maxTokens: number = 80_000): any[] {
-  const result = compactMessages(messages, maxTokens);
+function prepareMessages(messages: any[], maxTokens: number = 80_000): { messages: any[]; digest: string } {
+  // compactForModel 会把摘要抠出来、并修掉被压断的 tool 配对；
+  // 摘要在调用方并入 systemPrompt，而不是往消息数组里塞一条中途 system（部分适配器不允许）
+  const result = compactForModel(messages, maxTokens);
   if (result.compacted) {
     logger.info(
       `上下文压缩: ${messages.length} 条 → ${result.messages.length} 条` +
-        `（摘要 ${result.digestTokens} tokens，压缩掉 ${result.droppedCount} 条）`,
+        `（压缩掉 ${result.droppedCount} 条）`,
     );
   }
-  return result.messages;
+  return { messages: result.messages, digest: result.digest };
 }
 
 function execute(sql: string, params: any[] = [], skipSave = false): void {
@@ -293,8 +295,12 @@ export function registerChatHandlers(): void {
         return;
       }
 
-      // 上下文压缩
-      const trimmedMessages = prepareMessages(messages);
+      // 上下文压缩（摘要并入 systemPrompt，保持 tool 配对完整）
+      const prepared = prepareMessages(messages);
+      const trimmedMessages = prepared.messages;
+      if (prepared.digest) {
+        systemPrompt = [systemPrompt, prepared.digest].filter(Boolean).join('\n\n');
+      }
       logger.info(`发送聊天: provider=${providerId}, model=${modelId}, msgs=${trimmedMessages.length}, hasKey=${!!providerConfig.apiKey}`);
 
       // 获取 MCP 工具列表

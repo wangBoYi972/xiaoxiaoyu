@@ -13,6 +13,15 @@ import {
   createPlan, updatePlanStep, setTodos, addSubAgent, finishSubAgent, approvePlan, getAgentState,
 } from './agent-state';
 import { runPreHooks, runPostHooks } from './hooks';
+import { compactForModel, estimateTokens } from './compact';
+import { formatSkillCatalog, type SkillGrant } from './skill-loader';
+import { warmUp } from './ts-service';
+import { planToolBatches } from './tool-scheduler';
+import { registerMcpTools, buildMcpHint } from './mcp-tools';
+import { getPermissionConfig } from './permissions';
+import { SamplingBudget, SamplingQuotaExceeded, loadQuotaFromSettings } from './sampling-budget';
+import { pathToFileURL } from 'url';
+import path from 'path';
 
 interface AgentRunOptions {
   providerId: string;
@@ -42,6 +51,12 @@ interface AgentRunOptions {
 
 const MAX_ITERATIONS = 20;
 const MAX_TOOL_OUTPUT = 16 * 1024;
+/** 同一批只读工具的最大并发数（再高收益递减，且会挤占文件句柄） */
+const TOOL_CONCURRENCY = Number(process.env.XXY_TOOL_CONCURRENCY || 6);
+/** 上下文预算（token）。超预算时把旧消息压成摘要，避免长任务中途爆窗。 */
+const CONTEXT_BUDGET = Number(process.env.XXY_CONTEXT_BUDGET || 80_000);
+/** 历史摘要的硬上限，防止多轮压缩后摘要本身无限膨胀 */
+const DIGEST_MAX_CHARS = 4_000;
 
 function buildAgentSystemPrompt(cwd: string): string {
   const platform = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
@@ -57,12 +72,20 @@ function buildAgentSystemPrompt(cwd: string): string {
     '- list_dir: 浏览目录结构',
     '- read_file: 读文件（带行号，可分段）',
     '- edit_file: 精确字符串替换修改文件（优先使用，不要整文件重写）',
+    '- apply_patch: 一次提交多文件改动，全部成功才落盘（跨文件重构必用）',
     '- write_file: 新建文件或整体重写',
-    '- search_files: 按文件名或内容搜索',
+    '- list_skills / use_skill: 查看并加载已注册技能（有匹配技能时先加载再动手）',
+    '- search_files: 按文件名 / 内容关键字 / glob 搜索（遵守 .gitignore）',
     '- search_codebase: 语义/向量检索代码库（不知道代码在哪时优先用它）',
     '- build_codebase_index: 建立或更新语义索引（search_codebase 为空时先跑它）',
     '- edit_file / write_file: 提出文件改动后，先向用户展示逐文件 diff；只有用户批准后才会原子写入。',
-    '- run_command: 在工作区执行 shell 命令（构建/测试/git 等，执行前用户会收到确认）',
+    '- run_command: 执行一次性命令（构建/测试/git/装依赖），会阻塞到命令结束，执行前用户会确认',
+    '- start_process: 启动常驻进程（dev server / watch / 长任务），立即返回进程 id，不阻塞',
+    '- read_process_output: 读取后台进程增量日志，可 wait_ms 等待服务就绪或编译完成',
+    '- kill_process / list_processes: 终止 / 查看后台进程',
+    '- web_search: 联网搜索（找文档、查报错、确认版本行为）',
+    '- web_fetch: 抓取网页正文（官方文档、API 说明）',
+    '- run_diagnostics: 跑项目自带 typecheck / lint，列出错误',
     '',
     '# 工作准则',
     '1. 先观察再动手：修改前先 read_file / search_files 了解现状，不要凭空猜测文件内容。',
@@ -70,9 +93,15 @@ function buildAgentSystemPrompt(cwd: string): string {
     '3. run_command 用非交互命令；Windows 环境注意路径用反斜杠或引号包裹。',
     '4. 完成任务后给出简洁的中文总结：做了什么、改了哪些文件、如何验证。',
     '5. 遵循项目已有代码风格；不擅自删除无关内容；不做超出用户请求范围的改动。',
-    '6. 一次回复中可以调用多个相互独立的工具；有依赖关系的工具请分步调用。',
+    '6. 需要看多个文件/搜多个关键词时，在同一轮里一次性发出全部只读调用（read_file / search_files / web_fetch 会并发执行，比一个个问快得多）；有依赖关系的调用才分步。',
     '7. 复杂任务（3 步以上或有写操作）必须先调用 plan 提交计划，等待用户批准后再动手；执行中用 todo_write 更新进度。',
-    '8. 需要并行调研多个方向时，用 task 派生只读子代理；子代理不能写文件。',
+    '8. 需要并行调研多个方向时，用 task 的 tasks 数组一次派生多个只读子代理；子代理不能写文件。',
+    '9. 启动 dev server / watch 一律用 start_process，绝不能用 run_command（会一直阻塞到超时被杀）。启动后必须用 read_process_output 确认端口就绪，任务结束时用 kill_process 清理。',
+    '10. 每次 write_file / edit_file / apply_patch 后，工具结果里会附带该文件的类型错误——出现就立刻修，不要继续往下做。收尾前再调一次 run_diagnostics 做项目级确认。',
+    '11. 不确定某个 API / 报错 / 版本行为时，用 web_search + web_fetch 查证，不要凭记忆编造。',
+    '12. 改动涉及 2 个以上文件（改接口 + 改调用方、重命名、批量重构）一律用 apply_patch 一次提交，不要拆成多次 edit_file——中间态会让项目编译不过。',
+    '13. 动手前若有同名/同领域的技能，先 use_skill 取回说明再执行；技能声明了 allowed-tools / allowed-commands 时，范围内的操作不弹窗，范围外的副作用工具会被直接拒绝（严格模式），此时要么换技能，要么请用户放宽。',
+    '14. 运行技能脚本时，use_skill 会给出已扫描到的真实脚本路径与可直接执行的命令；照抄即可，并给 run_command 传 cwd（技能目录，相对工作区），不要自己拼绝对路径或猜解释器。',
   ].join('\n');
 }
 
@@ -155,10 +184,18 @@ export class AgentRunner {
     this.modelRouter = modelRouter;
   }
 
+  /**
+   * MCP 服务器会在运行中热更新工具（notifications/tools/list_changed）。
+   * 订阅是进程级的，上一轮若不取消，监听器会一直堆积。
+   */
+  private static activeMcpSubscription: (() => void) | null = null;
+
   async *run(options: AgentRunOptions): AsyncGenerator<UnifiedStreamChunk> {
     const agentMode = !!options.agentMode && !!options.cwd;
     let messages = [...options.messages];
     let iteration = 0;
+    /** 本轮生效的技能授权（use_skill 设置，只影响本轮） */
+    let activeSkillGrant: SkillGrant | null = null;
 
     // 工具先注册，再按当前模型过滤。未声明 models 的工具对所有模型可见。
     const toolService = new LanguageModelToolsService();
@@ -174,43 +211,91 @@ export class AgentRunner {
             cwd: options.cwd!,
             requestConfirm: options.requestConfirm,
             checkpointId: options.checkpointId,
+            getActiveSkill: () => activeSkillGrant,
+            onSkillActivated: (grant) => { activeSkillGrant = grant; },
           }),
         });
       }
     }
-    for (const mcpTool of mcpManager.getAllTools()) {
-      toolService.registerTool({
-        id: mcpTool.name,
-        source: 'mcp',
-        modelDescription: `[MCP:${mcpTool.serverName}] ${mcpTool.description}`,
-        inputSchema: mcpTool.inputSchema,
-        invoke: async (parameters) => {
-          // MCP 工具跑在主进程、不受内置工具的 cwd 沙箱约束：
-          // 执行前必须和内置写操作一样经过用户确认，否则 Agent 可在无感知下产生副作用。
-          if (options.requestConfirm) {
-            const detail = typeof parameters === 'object'
-              ? JSON.stringify(parameters, null, 2)
-              : String(parameters ?? '');
-            const allowed = await options.requestConfirm(
-              `调用 MCP 工具 [${mcpTool.serverName}] ${mcpTool.name}`,
-              `${detail}\n\n注意：外部 MCP 工具的改动不在本轮撤销检查点范围内。`,
-            );
-            if (!allowed) return { success: false, output: '用户拒绝了该 MCP 工具调用' };
-          }
-          try {
-            const result = await mcpManager.callTool(mcpTool.serverId, mcpTool.name, parameters);
-            // MCP 协议用 isError 标记失败；旧版无条件 success:true 会把失败喂给模型继续推理
-            const failed = !!result && typeof result === 'object'
-              && ((result as any).isError === true || !!(result as any).error);
-            return {
-              success: !failed,
-              output: typeof result === 'string' ? result : JSON.stringify(result, null, 2),
-            };
-          } catch (error: any) {
-            return { success: false, output: `MCP 工具调用失败：${error?.message || String(error)}` };
-          }
-        },
+    // MCP：工具 + 资源 + 提示词。工具过多时自动降级为「清单 + 调用」两个入口，
+    // 否则光 schema 就能吃掉一半上下文预算。
+    const mcpOpts = {
+      requestConfirm: options.requestConfirm,
+      getActiveSkill: () => activeSkillGrant,
+    };
+    const mcpSummary = registerMcpTools(toolService, mcpManager, mcpOpts);
+
+    // 把工作区暴露为 MCP 根目录：服务器据此判断「能碰哪些文件」
+    if (options.cwd) {
+      mcpManager.setRoots([{
+        uri: pathToFileURL(path.resolve(options.cwd)).href,
+        name: path.basename(path.resolve(options.cwd)) || 'workspace',
+      }]);
+    }
+
+    // sampling：服务器可以反过来借用当前模型。这会产生实际费用，
+    // 因此只在「完全授权」档开放，其余档明确报不支持。
+    // 而且必须限量——权限档说的是「可以花」，不是「随便花」。
+    // 每次 run() 一个新预算 = 天然的单轮配额；服务器并发轰炸也绕不过（先占后调）。
+    const samplingBudget = new SamplingBudget(loadQuotaFromSettings());
+    mcpManager.setSamplingHandler(async (params) => {
+      if (getPermissionConfig().mode !== 'full') {
+        throw new Error('sampling 已禁用：需要用户在设置里切到「完全授权」模式');
+      }
+      const rawMessages = Array.isArray(params?.messages) ? params.messages : [];
+      const samplingMessages: UnifiedMessage[] = rawMessages.map((m: any) => {
+        const content = m?.content;
+        let text = '';
+        if (typeof content === 'string') text = content;
+        else if (Array.isArray(content)) {
+          text = content.map((p: any) => (p?.type === 'text' ? p.text : `[${p?.type || 'binary'}]`)).join('\n');
+        } else if (content?.type === 'text') text = content.text;
+        return { role: m?.role === 'assistant' ? 'assistant' : 'user', content: text };
       });
+      const maxTokens = Math.min(4_096, Math.max(64, Number(params?.maxTokens) || 512));
+
+      const inputChars = samplingMessages.reduce((n, m) => n + m.content.length, 0)
+        + (typeof params?.systemPrompt === 'string' ? params.systemPrompt.length : 0);
+      const reservation = samplingBudget.tryReserve(SamplingBudget.estimateCost(inputChars, maxTokens));
+      if (!reservation.ok) {
+        logger.warn(`[MCP] sampling 被配额拒绝：${reservation.reason}`);
+        throw new SamplingQuotaExceeded(reservation.reason || 'sampling 配额已用尽');
+      }
+      logger.info(
+        `[MCP] sampling 放行（第 ${reservation.usedCalls}/${samplingBudget.quota.maxCalls} 次，`
+        + `累计约 ${reservation.usedTokens}/${samplingBudget.quota.maxTokens} tokens）`,
+      );
+
+      const stream = this.modelRouter.chat({
+        providerId: options.providerId,
+        modelId: options.modelId,
+        apiKey: options.apiKey,
+        baseUrl: options.baseUrl,
+        extraHeaders: options.extraHeaders,
+        messages: samplingMessages,
+        systemPrompt: typeof params?.systemPrompt === 'string' ? params.systemPrompt : undefined,
+        maxTokens,
+        signal: options.signal,
+      });
+      let text = '';
+      for await (const chunk of stream) {
+        if (chunk.type === 'text-delta' && chunk.textDelta) text += chunk.textDelta;
+        if (chunk.type === 'error') throw new Error(chunk.error?.message || 'sampling 调用失败');
+        if (chunk.type === 'done') break;
+      }
+      return {
+        role: 'assistant',
+        content: { type: 'text', text },
+        model: options.modelId,
+      };
+    });
+    if (mcpSummary.toolCount > 0 || mcpSummary.resourceCount > 0) {
+      logger.info(
+        `MCP: ${mcpSummary.toolCount} 工具 / ${mcpSummary.resourceCount} 资源 / ${mcpSummary.promptCount} 提示词` +
+        `${mcpSummary.completionCount ? ' / 支持参数补全' : ''}` +
+        `${mcpSummary.loggingEnabled ? ' / 支持服务器日志' : ''}` +
+        `${mcpSummary.lazy ? '（懒加载模式）' : ''}`,
+      );
     }
     // Plan 模式：plan 工具提交计划并等待用户批准；批准前拦截所有写操作。
     if (agentMode && (options.depth || 0) === 0) {
@@ -298,34 +383,72 @@ export class AgentRunner {
       toolService.registerTool({
         id: 'task',
         source: 'internal',
-        modelDescription: '派生子代理并行处理一个独立的只读调研任务（例如搜索代码、分析文件）。子代理不能写文件或执行命令，结果会返回给你。适合并行查多个方向。',
+        modelDescription: `派生子代理处理独立的只读调研任务（搜索代码、分析文件、查文档）。子代理不能写文件或执行命令。
+支持并行：tasks 传多个任务描述时同时开跑，结果一起返回——比一个个串行问快得多。单任务用 description。`,
         inputSchema: {
           type: 'object',
           properties: {
-            description: { type: 'string', description: '交给子代理的任务描述，要具体' },
+            description: { type: 'string', description: '单个任务描述' },
+            tasks: {
+              type: 'array',
+              description: '多个独立任务，并行执行（最多 4 个）',
+              items: { type: 'string' },
+            },
           },
-          required: ['description'],
         },
         invoke: async (parameters) => {
-          const description = String(parameters.description || '').trim();
-          if (!description) return { success: false, output: '缺少 description' };
-          const task = addSubAgent(description);
-          try {
-            const output = await this.runSubAgent(description, options);
-            finishSubAgent(task.id, 'success', output);
-            return { success: true, output };
-          } catch (error: any) {
-            const msg = `子代理失败: ${error?.message || String(error)}`;
-            finishSubAgent(task.id, 'error', msg);
-            return { success: false, output: msg };
+          const many = Array.isArray(parameters.tasks)
+            ? parameters.tasks.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 4)
+            : [];
+          const single = String(parameters.description || '').trim();
+          const descriptions = many.length > 0 ? many : (single ? [single] : []);
+          if (descriptions.length === 0) return { success: false, output: '缺少 description 或 tasks' };
+
+          // 并行派生：每个子代理有独立 messages，互不干扰
+          const results = await Promise.all(descriptions.map(async (description) => {
+            const task = addSubAgent(description);
+            try {
+              const output = await this.runSubAgent(description, options);
+              finishSubAgent(task.id, 'success', output);
+              return { description, ok: true, output };
+            } catch (error: any) {
+              const msg = `子代理失败: ${error?.message || String(error)}`;
+              finishSubAgent(task.id, 'error', msg);
+              return { description, ok: false, output: msg };
+            }
+          }));
+
+          if (results.length === 1) {
+            return { success: results[0].ok, output: results[0].output };
           }
+          const merged = results.map((r, i) =>
+            `── 任务 ${i + 1}：${r.description}\n${r.ok ? '' : '[失败] '}${r.output}`,
+          ).join('\n\n');
+          return { success: results.every((r) => r.ok), output: merged };
         },
       });
     }
 
-    const tools = toolService.toDefinitions(modelInfo);
+    let tools = toolService.toDefinitions(modelInfo);
+    let toolsDirty = false;
+
+    // 服务器热更新工具后，下一轮必须用新 schema，否则模型会照着旧清单调用已改名的工具
+    AgentRunner.activeMcpSubscription?.();
+    AgentRunner.activeMcpSubscription = mcpManager.onChanged((kind) => {
+      if (kind !== 'tools') return;
+      try {
+        toolService.removeToolsBySource('mcp');
+        registerMcpTools(toolService, mcpManager, mcpOpts);
+        toolsDirty = true;
+        logger.info('MCP 工具列表已热更新，下一轮生效');
+      } catch (error: any) {
+        logger.warn(`MCP 工具热更新失败: ${error?.message}`);
+      }
+    });
 
     let totalUsage = emptyUsage();
+    /** 累积的历史摘要；每轮压缩后并入 system 提示 */
+    let compactDigest = '';
 
     let systemPrompt = agentMode && options.cwd
       ? [options.systemPrompt, buildAgentSystemPrompt(options.cwd)].filter(Boolean).join('\n\n')
@@ -335,11 +458,40 @@ export class AgentRunner {
     if (agentMode && options.cwd) {
       systemPrompt = await withProjectInstructions(systemPrompt, options.cwd);
       systemPrompt = await withRagContext(systemPrompt, options.cwd, messages);
+      // 技能目录只注入 name + description（渐进式披露），正文等模型调 use_skill 再取
+      const catalog = formatSkillCatalog(options.cwd);
+      if (catalog) systemPrompt = [systemPrompt, catalog].filter(Boolean).join('\n\n');
+      // MCP 摘要：懒加载时要让模型知道「有这些东西，得先列清单」
+      const mcpHint = buildMcpHint(mcpSummary);
+      if (mcpHint) systemPrompt = [systemPrompt, mcpHint].filter(Boolean).join('\n\n');
+      // 后台预热 TypeScript 语言服务，等模型第一次改文件时诊断已经就绪
+      warmUp(options.cwd);
     }
 
     while (iteration < MAX_ITERATIONS) {
       iteration++;
+      if (toolsDirty) {
+        tools = toolService.toDefinitions(modelInfo);
+        toolsDirty = false;
+      }
       logger.info(`Agent iteration ${iteration}: 发送 ${messages.length} 条消息, ${tools.length} 个工具`);
+
+      // 上下文压缩：超预算就把早期消息压成摘要。
+      // 摘要并入 systemPrompt 而不是插进消息数组 —— 部分适配器不允许中途出现 system 角色。
+      const packed = compactForModel(messages as any, CONTEXT_BUDGET);
+      if (packed.compacted) {
+        if (packed.digest) {
+          const merged = `${packed.digest}\n\n${compactDigest}`.trim();
+          compactDigest = merged.length > DIGEST_MAX_CHARS
+            ? `${merged.slice(0, DIGEST_MAX_CHARS)}\n…(更早的摘要已截断)`
+            : merged;
+        }
+        messages = packed.messages as UnifiedMessage[];
+        logger.info(`上下文压缩：丢弃 ${packed.droppedCount} 条旧消息，摘要约 ${estimateTokens(compactDigest)} tokens`);
+      }
+      const effectiveSystem = compactDigest
+        ? [systemPrompt, compactDigest].filter(Boolean).join('\n\n')
+        : systemPrompt;
 
       const assistantText: string[] = [];
       const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
@@ -352,7 +504,7 @@ export class AgentRunner {
         baseUrl: options.baseUrl,
         extraHeaders: options.extraHeaders,
         messages,
-        systemPrompt,
+        systemPrompt: effectiveSystem,
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         signal: options.signal,
@@ -404,64 +556,69 @@ export class AgentRunner {
       };
       messages = [...messages, assistantMsg];
 
-      for (const tc of toolCalls) {
-        if (options.signal?.aborted) {
-          yield { type: 'done', doneReason: 'error', usage: totalUsage };
-          return;
-        }
-
+      // ---- 工具执行 ----
+      // 只读工具（read_file / search_files / web_fetch …）并发跑，写操作串行。
+      // 模型一轮发 4 个 read_file 时，耗时从 4×T 降到 ≈T。
+      const execTool = async (tc: { id: string; name: string; arguments: string }) => {
         let args: Record<string, unknown> = {};
         try { args = JSON.parse(tc.arguments || '{}'); } catch { /* 参数不合法时保持空对象 */ }
         logger.info(`Agent iteration ${iteration}: 执行工具 ${tc.name}`);
-        let success = false;
-        let output = '';
 
         // Plan 模式闸门：计划未获批准时，写操作/命令/子代理一律拦截。
         // plan / todo_write 自身不受限，否则用户永远无法重新提交计划。
-        const planGateTools = new Set(['write_file', 'edit_file', 'run_command', 'task']);
+        const planGateTools = new Set(['write_file', 'edit_file', 'apply_patch', 'run_command', 'start_process', 'kill_process', 'task']);
         if ((options.depth || 0) === 0 && agentMode && planGateTools.has(tc.name)) {
           const plan = getAgentState().plan;
           if (plan && !plan.approved) {
-            output = '计划尚未获得用户批准，写操作已被拦截。请先调用 plan 提交计划并等待用户批准。';
-            yield { type: 'tool-result', toolResult: { id: tc.id, name: tc.name, success: false, output } };
-            messages = [...messages, { role: 'tool' as const, toolCallId: tc.id, content: `[已拦截] ${output}` }];
-            continue;
+            return {
+              success: false,
+              output: '计划尚未获得用户批准，写操作已被拦截。请先调用 plan 提交计划并等待用户批准。',
+            };
           }
         }
 
         try {
           // PreToolUse：钩子非零退出 → 拦截工具
           const pre = await runPreHooks(tc.name, args, options.cwd || '');
-          if (pre.blocked) {
-            success = false;
-            output = pre.reason;
-          } else {
-            const result = await toolService.invokeTool(tc.name, args, modelInfo);
-            success = result.success;
-            output = result.output;
-            // PostToolUse：失败不影响主流程
-            await runPostHooks(tc.name, args, result, options.cwd || '');
-          }
+          if (pre.blocked) return { success: false, output: pre.reason };
+          const result = await toolService.invokeTool(tc.name, args, modelInfo);
+          // PostToolUse：失败不影响主流程
+          await runPostHooks(tc.name, args, result, options.cwd || '');
+          return { success: result.success, output: result.output };
         } catch (error) {
           logger.error(`工具执行失败: ${tc.name}`, error as Error);
-          output = `工具 "${tc.name}" 执行失败: ${(error as Error).message}`;
+          return { success: false, output: `工具 "${tc.name}" 执行失败: ${(error as Error).message}` };
+        }
+      };
+
+      const batches = planToolBatches(toolCalls, (tc) => tc.name, TOOL_CONCURRENCY);
+      for (const batch of batches) {
+        if (options.signal?.aborted) {
+          yield { type: 'done', doneReason: 'error', usage: totalUsage };
+          return;
         }
 
-        output = output.length > MAX_TOOL_OUTPUT
-          ? output.slice(0, MAX_TOOL_OUTPUT) + `\n... (输出已截断，总长 ${output.length} 字符)`
-          : output;
+        // 先把整批都启动，再按原顺序取结果：
+        // 既拿到并发收益，又保证 tool 消息与 assistant.toolCalls 的顺序一一对应。
+        const pending = batch.items.map((tc) => execTool(tc));
+        for (let k = 0; k < batch.items.length; k++) {
+          const tc = batch.items[k];
+          const outcome = await pending[k];
+          const raw = outcome.output || '';
+          const output = raw.length > MAX_TOOL_OUTPUT
+            ? `${raw.slice(0, MAX_TOOL_OUTPUT)}\n... (输出已截断，总长 ${raw.length} 字符)`
+            : raw;
 
-        // 结构化结果推给前端渲染工具卡片
-        yield { type: 'tool-result', toolResult: { id: tc.id, name: tc.name, success, output } };
+          // 结构化结果推给前端渲染工具卡片
+          yield { type: 'tool-result', toolResult: { id: tc.id, name: tc.name, success: outcome.success, output } };
 
-        // 标准工具消息回传给模型
-        messages = [...messages, {
-          role: 'tool' as const,
-          toolCallId: tc.id,
-          content: success
-            ? output
-            : `[执行失败] ${output}`,
-        }];
+          // 标准工具消息回传给模型
+          messages = [...messages, {
+            role: 'tool' as const,
+            toolCallId: tc.id,
+            content: outcome.success ? output : `[执行失败] ${output}`,
+          }];
+        }
       }
     }
 
@@ -476,7 +633,7 @@ export class AgentRunner {
   private async runSubAgent(description: string, parent: AgentRunOptions): Promise<string> {
     const sub = new LanguageModelToolsService();
     for (const def of getBuiltinToolDefinitions()) {
-      if (!['list_dir', 'read_file', 'search_files', 'search_codebase'].includes(def.name)) continue;
+      if (!['list_dir', 'read_file', 'search_files', 'search_codebase', 'web_fetch', 'web_search', 'list_skills', 'use_skill'].includes(def.name)) continue;
       sub.registerTool({
         id: def.name,
         source: 'internal',
@@ -494,7 +651,7 @@ export class AgentRunner {
     ];
     const chunks: string[] = [];
     let done = false;
-    for (let i = 0; i < 6 && !done; i++) {
+    for (let i = 0; i < 8 && !done; i++) {
       const stream = this.modelRouter.chat({
         providerId: parent.providerId,
         modelId: parent.modelId,

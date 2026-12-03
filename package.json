@@ -19,7 +19,7 @@
     "pack:mac:x64": "npm run build && electron-builder --mac --x64",
     "pack:all": "npm run build && electron-builder --win --x64 --mac",
     "test": "npm run build:main && npm run test:smoke",
-    "test:smoke": "tsx _test/auth-smoke.mts && tsx _test/features-smoke.mts && tsx _test/usage-adapters-check.mts && tsx _test/compact-check.mts && node _test/agent-tools-sandbox.cjs && node _test/file-ipc-sandbox.cjs && node _test/crypto-smoke.cjs && node _test/openai-compat-check.cjs && node _test/agent-loop-check.cjs && node _test/agent-capabilities-check.cjs && node _test/adapter-retry-check.cjs && node _test/test-runner.js"
+    "test:smoke": "tsx _test/auth-smoke.mts && tsx _test/features-smoke.mts && tsx _test/usage-adapters-check.mts && tsx _test/compact-check.mts && node _test/agent-tools-sandbox.cjs && node _test/file-ipc-sandbox.cjs && node _test/crypto-smoke.cjs && node _test/openai-compat-check.cjs && node _test/agent-loop-check.cjs && node _test/git-tools-check.cjs && node _test/agent-capabilities-check.cjs && node _test/agent-advanced-check.cjs && node _test/agent-orchestration-check.cjs && node _test/agent-scope-check.cjs && node _test/agent-hardening-check.cjs && node _test/adapter-retry-check.cjs && node _test/test-runner.js"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.0",

@@ -159,3 +159,52 @@ export function compactMessages(
     droppedCount: dropped.length,
   };
 }
+
+export interface PackedForModel {
+  /** 可直接发给模型的非 system 消息（已修掉孤立的 tool 结果） */
+  messages: ChatMessageLike[];
+  /** 需要并入 system 提示的历史摘要，空串表示本轮没压缩 */
+  digest: string;
+  compacted: boolean;
+  droppedCount: number;
+}
+
+/**
+ * 给「工具调用循环」用的压缩入口。
+ *
+ * 比 compactMessages 多两件事：
+ *   1. 把摘要抠出来交给调用方并入 system —— 不给消息数组塞中途 system；
+ *   2. 修掉被压断的 tool 配对。assistant(tool_calls) 被丢掉后，
+ *      留下的 role:'tool' 是孤儿消息，OpenAI/Anthropic 都会直接 400。
+ */
+export function compactForModel(
+  messages: ChatMessageLike[],
+  maxTokens = 80_000,
+): PackedForModel {
+  const result = compactMessages(messages, maxTokens);
+  if (!result.compacted) {
+    return { messages, digest: '', compacted: false, droppedCount: 0 };
+  }
+
+  const summary = result.messages.find((m) => (m as any).__compacted);
+  let kept = result.messages.filter((m) => !(m as any).__compacted && m.role !== 'system');
+
+  // 丢掉开头的孤儿 tool 结果，直到遇到能自洽的边界
+  while (kept.length > 0 && kept[0].role === 'tool') kept = kept.slice(1);
+  // 末尾若是带 tool_calls 却没有结果的 assistant，也一并丢掉，避免协议不完整
+  while (kept.length > 0) {
+    const last = kept[kept.length - 1] as any;
+    if (last.role === 'assistant' && Array.isArray(last.toolCalls) && last.toolCalls.length > 0) {
+      kept = kept.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+
+  return {
+    messages: kept,
+    digest: summary ? String(summary.content) : '',
+    compacted: true,
+    droppedCount: result.droppedCount,
+  };
+}

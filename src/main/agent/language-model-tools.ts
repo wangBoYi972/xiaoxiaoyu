@@ -39,6 +39,20 @@ export class LanguageModelToolsService {
     this.tools.set(tool.id, tool);
   }
 
+  /**
+   * 移除某个来源的工具。MCP 服务器热更新工具清单时用：
+   * 直接重注册会留下已被服务器删除的旧工具，模型调过去只会拿到 404。
+   */
+  removeToolsBySource(source: RegisteredTool['source']): number {
+    let removed = 0;
+    for (const [id, tool] of [...this.tools]) {
+      if (tool.source !== source) continue;
+      this.tools.delete(id);
+      removed++;
+    }
+    return removed;
+  }
+
   getTools(model?: ToolModelInfo): RegisteredTool[] {
     return [...this.tools.values()].filter((tool) => toolMatchesModel(tool, model));
   }
