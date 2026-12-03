@@ -4,18 +4,15 @@
  * 文件: src/adapters/index.ts
  */
 
+// 直接加载编译后的模块。
+// 注意：这三个变量必须声明在文件顶层——下面三个 describe 都要用，
+// 放在第一个 describe 闭包里的话后两个 describe 访问不到（旧版踩过）。
+const adapterModule = require('../../dist/adapters/index');
+const ModelRouter = adapterModule.ModelRouter;
+const supportsTools = adapterModule.supportsTools;
+const BaseModelAdapter = require('../../dist/adapters/base-adapter').BaseModelAdapter;
+
 describe('模型路由 (ModelRouter)', () => {
-  let ModelRouter, supportsTools;
-  let BaseModelAdapter;
-
-  before(() => {
-    // 直接加载编译后的模块
-    const adapterModule = require('../../dist/adapters/index');
-    ModelRouter = adapterModule.ModelRouter;
-    supportsTools = adapterModule.supportsTools;
-    BaseModelAdapter = require('../../dist/adapters/base-adapter').BaseModelAdapter;
-  });
-
   describe('ModelRouter 初始化', () => {
     it('应成功创建 ModelRouter 实例', () => {
       const router = new ModelRouter();
@@ -96,11 +93,14 @@ describe('模型路由 (ModelRouter)', () => {
 });
 
 describe('工具调用能力标记', () => {
-  it('仅已验证的模型可启用工具调用', () => {
+  it('工具下发由模型 ID 决定，不再按白名单拦截', () => {
+    // model-capabilities.ts 现在的契约：只要有模型 ID 就允许适配器尝试下发 tools，
+    // 真正能不能调取决于服务端；精确白名单会误挡带日期后缀的模型名。
     assert(supportsTools('openai', 'gpt-4o'));
     assert(supportsTools('deepseek', 'deepseek-chat'));
-    assert(!supportsTools('openai', 'unknown-model'));
-    assert(!supportsTools('custom_gateway', 'gpt-4o'));
+    assert(supportsTools('custom_gateway', 'gpt-4o'));
+    assert(!supportsTools('openai', ''));
+    assert(!supportsTools('openai', undefined));
   });
 });
 

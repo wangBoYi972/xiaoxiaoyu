@@ -39,6 +39,10 @@ export async function initDatabase(): Promise<void> {
     )
   `);
 
+  try {
+    db.run(`ALTER TABLE conversations ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''`);
+  } catch { /* 已有该列 */ }
+
   db.run(`
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
@@ -47,9 +51,15 @@ export async function initDatabase(): Promise<void> {
       content TEXT NOT NULL,
       token_count INTEGER,
       files TEXT,
+      segments_json TEXT,
+      tool_calls_json TEXT,
       created_at INTEGER NOT NULL DEFAULT 0
     )
   `);
+
+  // 旧库升级：结构化 Agent 轨迹（思考/文本/工具卡片），content 仍保留纯文本兜底
+  try { db.run(`ALTER TABLE messages ADD COLUMN segments_json TEXT`); } catch { /* 已有该列 */ }
+  try { db.run(`ALTER TABLE messages ADD COLUMN tool_calls_json TEXT`); } catch { /* 已有该列 */ }
 
   db.run(`
     CREATE TABLE IF NOT EXISTS provider_configs (
@@ -71,7 +81,37 @@ export async function initDatabase(): Promise<void> {
     )
   `);
 
+  db.run(`
+    CREATE TABLE IF NOT EXISTS token_usage (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL DEFAULT '',
+      provider_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      interrupted INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT 0
+    )
+  `);
+
   // 创建索引
+  db.run(`
+    CREATE TABLE IF NOT EXISTS agent_checkpoints (
+      id TEXT PRIMARY KEY,
+      cwd TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS agent_checkpoint_files (
+      checkpoint_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      existed INTEGER NOT NULL,
+      content TEXT,
+      PRIMARY KEY (checkpoint_id, path)
+    )
+  `);
+
   db.run('CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC)');
 

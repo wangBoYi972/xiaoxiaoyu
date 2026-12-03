@@ -39,6 +39,10 @@ export class IpcTransport implements ApiTransport {
   respondAgentConfirm(id: string, allowed: boolean): void {
     this.api.respondAgentConfirm?.(id, allowed);
   }
+  onAgentAutoCommit(callback: (payload: { hash: string; message: string; files: number }) => void): () => void {
+    if (!this.api.onAgentAutoCommit) return () => {};
+    return this.api.onAgentAutoCommit(callback);
+  }
 
   // ========== Workspace ==========
   // 主进程返回统一为 { success, error? } 信封，这里解开成前端友好的形状
@@ -83,7 +87,7 @@ export class IpcTransport implements ApiTransport {
   async getConversation(id: string): Promise<Conversation | null> {
     return this.api.getConversation(id, this.currentUserId());
   }
-  async createConversation(data: { title?: string; modelId: string; providerId: string }): Promise<Conversation> {
+  async createConversation(data: { title?: string; modelId: string; providerId: string; workspacePath?: string }): Promise<Conversation> {
     return this.api.createConversation({ ...data, userId: this.currentUserId() });
   }
   async deleteConversation(id: string): Promise<void> {
@@ -96,6 +100,9 @@ export class IpcTransport implements ApiTransport {
   // ========== Messages ==========
   async listMessages(conversationId: string): Promise<Message[]> {
     return this.api.listMessages(conversationId);
+  }
+  async deleteMessage(id: string): Promise<{ success: boolean }> {
+    return this.api.deleteMessage(id);
   }
 
   // ========== Settings ==========
@@ -202,6 +209,12 @@ export class IpcTransport implements ApiTransport {
     return this.api.deleteSkill(id);
   }
   async exportSkill(id: string): Promise<string | null> { return this.api.exportSkill(id); }
+  async getUsageSummary() {
+    return this.api.getUsageSummary();
+  }
+  async undoCheckpoint(id: string) {
+    return this.api.undoCheckpoint(id);
+  }
   async importSkill(jsonStr: string): Promise<{ success: boolean; error?: string }> {
     return this.api.importSkill(jsonStr);
   }

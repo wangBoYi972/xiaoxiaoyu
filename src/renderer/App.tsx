@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ConfigProvider, theme, App as AntApp } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
 import { HashRouter, Routes, Route } from 'react-router-dom';
-import WorkspaceLayout from './components/workspace/WorkspaceLayout';
+import Workbench from './workbench/Workbench';
+import { AgentWindow } from './workbench/AgentWindow';
 import { LoginPage } from './components/auth/LoginPage';
 import { Wallpaper } from './components/layout/Wallpaper';
 import { useSettingsStore } from './stores/settings-store';
@@ -11,8 +12,26 @@ import { useModelStore } from './stores/model-store';
 import { useAuthStore } from './stores/auth-store';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AnnouncementModal } from './components/AnnouncementModal';
+import { subscribeAgentState } from './stores/agent-state-store';
+import { subscribeAgentAutoCommit } from './agent-bridge';
 
 const isElectron = !!(window as any).electronAPI;
+
+function StartupScreen() {
+  const loaded = useSettingsStore((s) => s.loaded);
+  const startScreen = useSettingsStore((s) => s.startScreen);
+  const applied = useRef(false);
+
+  useEffect(() => {
+    if (!loaded || applied.current) return;
+    applied.current = true;
+    const hash = window.location.hash;
+    const bare = hash === '' || hash === '#' || hash === '#/';
+    if (bare && startScreen === 'agent') window.electronAPI?.openAgentWindow?.();
+  }, [loaded, startScreen]);
+
+  return null;
+}
 
 export function App() {
   const { theme: themeMode } = useSettingsStore();
@@ -95,6 +114,8 @@ export function App() {
   const needLogin = useAuthStore(s => s.loginVisible || !s.user);
   const signIn = useAuthStore(s => s.signIn);
   useEffect(() => { useAuthStore.getState().init(); }, []);
+  useEffect(() => subscribeAgentState(), []);
+  useEffect(() => subscribeAgentAutoCommit(), []);
   useEffect(() => {
     document.body.classList.toggle('dark-theme', isDark);
     // 玻璃设计系统主题类：glass.css 依此切换两套变量
@@ -156,8 +177,10 @@ export function App() {
           ) : (
             <ErrorBoundary>
               <HashRouter>
+                <StartupScreen />
                 <Routes>
-                  <Route path="/*" element={<WorkspaceLayout />} />
+                  <Route path="/agent" element={<AgentWindow />} />
+                  <Route path="/*" element={<Workbench />} />
                 </Routes>
               </HashRouter>
             </ErrorBoundary>

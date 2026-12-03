@@ -58,7 +58,7 @@ function toModelInfo(id: string, providerId: string): ModelInfo {
     maxTokens: 32768,
     supportsVision: false,
     supportsThinking: false,
-    supportsTools: false,
+    supportsTools: true,
   };
 }
 

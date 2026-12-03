@@ -40,7 +40,7 @@ export function registerConversationHandlers(): void {
 
   ipcMain.handle('conv:list', (_event, userId?: number | string) => {
     const rows = queryAll(
-      `SELECT id, title, model_id as modelId, provider_id as providerId, created_at as createdAt, updated_at as updatedAt, message_count as messageCount, is_pinned as isPinned FROM conversations WHERE ${ownerFilter(userId)} ORDER BY updated_at DESC`,
+      `SELECT id, title, model_id as modelId, provider_id as providerId, workspace_path as workspacePath, created_at as createdAt, updated_at as updatedAt, message_count as messageCount, is_pinned as isPinned FROM conversations WHERE ${ownerFilter(userId)} ORDER BY updated_at DESC`,
       ownerParams(userId)
     );
     return rows;
@@ -53,16 +53,17 @@ export function registerConversationHandlers(): void {
     );
   });
 
-  ipcMain.handle('conv:create', (_event, data: { title?: string; modelId: string; providerId: string; userId?: number | string }) => {
+  ipcMain.handle('conv:create', (_event, data: { title?: string; modelId: string; providerId: string; userId?: number | string; workspacePath?: string }) => {
     const id = uuidv4();
     const title = data.title || '新对话';
     const now = Math.floor(Date.now() / 1000);
     const uid = data.userId === undefined || data.userId === null ? '' : String(data.userId);
+    const workspacePath = data.workspacePath || '';
     execute(
-      'INSERT INTO conversations (id, user_id, title, model_id, provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [id, uid, title, data.modelId, data.providerId, now, now]
+      'INSERT INTO conversations (id, user_id, title, model_id, provider_id, workspace_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, uid, title, data.modelId, data.providerId, workspacePath, now, now]
     );
-    return { id, title, modelId: data.modelId, providerId: data.providerId, createdAt: now, updatedAt: now, messageCount: 0, isPinned: false };
+    return { id, title, modelId: data.modelId, providerId: data.providerId, workspacePath, createdAt: now, updatedAt: now, messageCount: 0, isPinned: false };
   });
 
   ipcMain.handle('conv:delete', (_event, id: string, userId?: number | string) => {
@@ -82,9 +83,15 @@ export function registerConversationHandlers(): void {
     execute('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?', [title, now, id]);
   });
 
+  ipcMain.handle('msg:delete', (_event, id: string) => {
+    if (!id || typeof id !== 'string') return { success: false };
+    execute('DELETE FROM messages WHERE id = ?', [id]);
+    return { success: true };
+  });
+
   ipcMain.handle('msg:list', (_event, conversationId: string) => {
     return queryAll(
-      'SELECT id, conversation_id as conversationId, role, content, token_count as tokenCount, files, created_at as createdAt FROM messages WHERE conversation_id = ? ORDER BY created_at ASC',
+      'SELECT id, conversation_id as conversationId, role, content, token_count as tokenCount, files, segments_json as segmentsJson, tool_calls_json as toolCallsJson, created_at as createdAt FROM messages WHERE conversation_id = ? ORDER BY created_at ASC',
       [conversationId]
     );
   });

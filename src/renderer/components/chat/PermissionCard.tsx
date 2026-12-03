@@ -18,14 +18,14 @@ export interface PermissionRequest {
   /** 具体命令或参数 */
   detail?: string;
   /** 风险等级：low 普通写文件 / high 执行命令、删除 */
-  risk?: 'low' | 'high';
+  risk?: 'low' | 'medium' | 'high';
   /** 过期时间戳 ms */
   expiresAt?: number;
 }
 
 interface Props {
   request: PermissionRequest;
-  onRespond: (id: string, decision: 'allow' | 'deny') => void;
+  onRespond: (id: string, decision: 'allow' | 'deny', always?: boolean) => void;
 }
 
 const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
@@ -44,10 +44,10 @@ const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
     return () => clearInterval(t);
   }, [request.expiresAt, done]);
 
-  const respond = (d: 'allow' | 'deny') => {
+  const respond = (d: 'allow' | 'deny', always = false) => {
     if (done) return;
     setDone(true);
-    onRespond(request.id, d);
+    onRespond(request.id, d, always);
   };
 
   const isFileChange = request.tool === 'edit_file' || request.tool === 'write_file';
@@ -79,6 +79,7 @@ const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
       ) : (
         <div className="perm-actions">
           <Button type="primary" size="small" onClick={() => respond('allow')}>允许一次</Button>
+          <Button size="small" onClick={() => respond('allow', true)}>始终允许此工具</Button>
           <Button size="small" danger onClick={() => respond('deny')}>拒绝</Button>
         </div>
       )}

@@ -5,6 +5,7 @@
 // 工具轨迹与权限请求统一挂在「当前正在流式输出的助手消息」上（见 chat-store 的 Agent 字段）。
 import api from '../api';
 import { useChatStore } from './stores/chat-store';
+import { useWorkspaceStore, tabId } from './stores/workspace-store';
 import type { ToolCallInfo, DiffLine } from './components/chat/ToolCallBlock';
 import { buildDiff } from './components/chat/ToolCallBlock';
 import type { PermissionRequest } from './components/chat/PermissionCard';
@@ -56,6 +57,10 @@ export function appendThinkingDelta(messageId: string | null, text: string): voi
 
 /** 工具调用开始时间（算耗时用） */
 const toolCallStarts = new Map<string, number>();
+/** 最近一次文件类工具的参数：确认请求到来时据此生成可审查的 diff 标签 */
+const fileEditArgs = new Map<string, { name: string; args: any }>();
+/** 已回传过的权限 id，避免权限卡片与 diff 标签里的按钮重复回传 */
+const respondedPermissions = new Set<string>();
 
 /** tool-call chunk → 新增一张工具卡片（running 态）并插入片段序列 */
 export function handleToolCall(
@@ -64,6 +69,9 @@ export function handleToolCall(
 ): void {
   if (!messageId || !call?.id) return;
   toolCallStarts.set(call.id, Date.now());
+  if (call.name === 'write_file' || call.name === 'edit_file') {
+    try { fileEditArgs.set(call.id, { name: call.name, args: JSON.parse(call.arguments || '{}') }); } catch { /* 参数不是合法 JSON */ }
+  }
   useChatStore.getState().upsertToolCall(messageId, {
     id: call.id,
     name: call.name,
@@ -113,17 +121,66 @@ export function handleToolResult(
 
 }
 
+/**
+ * 文件改动确认 → 额外开一个独立 diff 标签，让用户在并排视图里审查后再决定。
+ * onAccept/onReject 直接回传同一个权限 id，和消息里的 PermissionCard 等价。
+ */
+async function openDiffTabForPermission(permissionId: string, name: string, args: any): Promise<void> {
+  const filePath = args?.path || args?.file_path;
+  const fileApi = window.electronAPI?.file;
+  if (!filePath || !fileApi?.readText) return;
+  try {
+    const res = await fileApi.readText(filePath);
+    if (!res.success || typeof res.content !== 'string') return;
+    const original = res.content;
+    let modified = original;
+    if (name === 'write_file' && typeof args.content === 'string') {
+      modified = args.content;
+    } else {
+      const oldStr = args.old_string || args.oldStr || '';
+      const newStr = args.new_string || args.newStr || '';
+      if (oldStr) {
+        modified = args.replace_all ? original.split(oldStr).join(newStr) : original.replace(oldStr, newStr);
+      }
+    }
+    if (original === modified) return;
+
+    const id = tabId();
+    const close = () => useWorkspaceStore.getState().removeTab(id);
+    useWorkspaceStore.getState().addTab({
+      id,
+      type: 'diff',
+      title: `改动 · ${String(filePath).split(/[\\/]/).pop() || filePath}`,
+      filePath,
+      originalContent: original,
+      content: modified,
+      onAccept: () => { respondPermission(permissionId, 'allow'); close(); },
+      onReject: () => { respondPermission(permissionId, 'deny'); close(); },
+    });
+  } catch {
+    // 读文件失败不影响 PermissionCard 的正常确认流程
+  }
+}
+
 /** 主进程发来的副作用操作确认 → 挂到当前助手消息，MessageBubble 会渲染 PermissionCard */
-export function attachPermission(req: { id: string; title: string; detail: string }): void {
+export function attachPermission(req: { id: string; title: string; detail: string; tool?: string; risk?: 'low' | 'medium' | 'high' }): void {
   if (!req?.id) return;
   const messageId = currentAssistantId();
   if (!messageId) return;
+
+  if (req.title === '应用文件改动') {
+    const entries = [...fileEditArgs.entries()];
+    const latest = entries[entries.length - 1];
+    if (latest) void openDiffTabForPermission(req.id, latest[1].name, latest[1].args);
+  }
+
   const request: PermissionRequest = {
     id: req.id,
-    tool: req.title === '应用文件改动' ? 'edit_file' : 'run_command',
+    tool: req.tool || (req.title === '应用文件改动' ? 'edit_file' : 'run_command'),
     description: req.title || '执行终端命令',
     detail: req.detail || '',
-    risk: 'high',
+    // 主进程现在会带真实风险等级，后端未提供时按 medium 兜底（比一刀切 high 合理）
+    risk: req.risk || 'medium',
     // 主进程侧 180s 超时视为拒绝，这里同步展示倒计时
     expiresAt: Date.now() + 180_000,
   };
@@ -131,8 +188,10 @@ export function attachPermission(req: { id: string; title: string; detail: strin
 }
 
 /** 用户点了允许/拒绝 → 回传主进程并清掉卡片 */
-export function respondPermission(id: string, decision: 'allow' | 'deny'): void {
-  api.respondAgentConfirm(id, decision !== 'deny');
+export function respondPermission(id: string, decision: 'allow' | 'deny', always = false): void {
+  if (respondedPermissions.has(id)) return;
+  respondedPermissions.add(id);
+  window.electronAPI?.respondAgentConfirm?.(id, decision !== 'deny', always);
   const msgs = useChatStore.getState().messages;
   const owner = msgs.find(m => m.permission?.id === id);
   if (owner) useChatStore.getState().setPermission(owner.id, null);
@@ -141,4 +200,13 @@ export function respondPermission(id: string, decision: 'allow' | 'deny'): void 
 /** 订阅副作用操作确认请求，返回取消订阅函数（在流式发送期间挂载即可） */
 export function subscribeAgentConfirm(): () => void {
   return api.onAgentConfirmRequest(attachPermission);
+}
+
+/** 订阅 Git 自动提交结果，App 挂载时挂一次，commit 成功后弹轻提示 */
+export function subscribeAgentAutoCommit(): () => void {
+  return api.onAgentAutoCommit?.((payload) => {
+    import('antd').then(({ message }) => {
+      message.success(`Git 自动提交 ${payload.hash}：${payload.message}（${payload.files} 个文件）`, 4);
+    });
+  }) ?? (() => {});
 }

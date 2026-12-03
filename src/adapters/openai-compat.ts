@@ -88,6 +88,8 @@ export class OpenAICompatAdapter extends BaseModelAdapter {
       }));
     }
 
+    // 声明在 try 之外，AbortError 分支也能带出已收到的用量
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
     try {
       const response = await this.fetchStream(
         `${this.baseUrl}/chat/completions`,
@@ -98,6 +100,8 @@ export class OpenAICompatAdapter extends BaseModelAdapter {
       // 统计真正解析成功的 SSE 数据条数：一条都没有 = 接口返回的不是聊天流
       // （典型：API 地址少写 /v1，站点返回 200 + HTML 首页 → 旧版会静默给个空回复）
       let parsedCount = 0;
+      let doneReason: 'stop' | 'length' | undefined;
+      let finished = false;
 
       for await (const data of this.readSSEStream(response)) {
         if (options.signal?.aborted) break;
@@ -118,6 +122,18 @@ export class OpenAICompatAdapter extends BaseModelAdapter {
             };
             return;
           }
+          // ⚠️ usage 必须在 `if (!choice) continue` 之前提取：
+          // 标准 OpenAI 的 include_usage 在末尾 choices: [] 的独立 chunk 里，
+          // 旧代码在此直接 continue，永远读不到用量。
+          // DeepSeek/Qwen/GLM/Moonshot 等则把 usage 附在带 finish_reason 的
+          // chunk 上，两条路径都在这里统一接住。
+          if (parsed.usage) {
+            usage = {
+              inputTokens: Number(parsed.usage.prompt_tokens) || 0,
+              outputTokens: Number(parsed.usage.completion_tokens) || 0,
+            };
+          }
+
           const choice = parsed.choices?.[0];
 
           if (!choice) continue;
@@ -146,20 +162,17 @@ export class OpenAICompatAdapter extends BaseModelAdapter {
           }
 
           // 处理结束
-          if (choice.finish_reason) {
+          if (choice.finish_reason && !finished) {
+            finished = true;
+            doneReason = choice.finish_reason === 'stop' ? 'stop' : 'length';
             // 输出完整 tool calls（仅在 finish 时输出最终合并结果）
             if (toolCallAccumulator.size > 0) {
               for (const tc of toolCallAccumulator.values()) {
                 yield { type: 'tool-call', toolCall: tc };
               }
             }
-            const usage = parsed.usage;
-            yield {
-              type: 'done',
-              doneReason: choice.finish_reason === 'stop' ? 'stop' : 'length',
-              usage: usage ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } : undefined,
-            };
-            return;
+            // 不 return：标准 OpenAI 会在 finish_reason 之后再发一个
+            // choices: [] 的 usage chunk，提前收尾会漏掉用量。
           }
         } catch {
           // 跳过解析失败的行
@@ -179,11 +192,11 @@ export class OpenAICompatAdapter extends BaseModelAdapter {
         return;
       }
 
-      // 流结束但没有 finish_reason
-      yield { type: 'done', doneReason: 'stop' };
+      // 流结束（可能带 finish_reason，也可能没有）
+      yield { type: 'done', doneReason: doneReason || 'stop', usage };
     } catch (error) {
       if ((error as Error).name === 'AbortError') {
-        yield { type: 'done', doneReason: 'stop' };
+        yield { type: 'done', doneReason: 'stop', usage };
         return;
       }
       yield {

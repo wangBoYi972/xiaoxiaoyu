@@ -1,12 +1,19 @@
 import { ipcMain, BrowserWindow } from 'electron';
+import { exec } from 'child_process';
 import { getDatabase, saveDatabase } from '../store/database';
 import { decryptApiKey } from '../store/crypto';
 import { logger } from '../utils/logger';
 import { randomUUID as uuidv4 } from 'crypto';
-import { ModelRouter, supportsTools } from '../../adapters/index';
+import { ModelRouter } from '../../adapters/index';
 import type { ToolDefinition } from '../../adapters/types';
 import { mcpManager } from './mcp.ipc';
 import { AgentRunner } from '../agent/agent-runner';
+import { beginCheckpoint } from '../agent/checkpoints';
+import { emptyUsage, addUsage } from '../agent/usage';
+import { recordTokenUsage, summarizeTokenUsage } from '../store/usage-log';
+import { getAgentState, setActiveConversation, clearAgentState, approvePlan } from '../agent/agent-state';
+import { compactMessages } from '../agent/compact';
+import type { PermissionGrant, PermissionRequestPayload, RiskLevel } from '../../shared/agent-types';
 import { isWorkspaceApproved } from './file.ipc';
 import {
   requireString, optionalString, requireArray, requireEnum,
@@ -19,46 +26,97 @@ const activeRequests = new Map<string, AbortController>();
 
 // Agent 命令执行确认：主进程发起 → 渲染进程弹窗 → 回传结果
 const pendingConfirmations = new Map<string, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout }>();
+/** 每个待确认请求对应的工具上下文，供"始终允许"授权使用 */
+const pendingGrantContext = new Map<string, { tool?: string; risk?: RiskLevel }>();
+// Plan 批准：Agent 提交计划 → 用户点「执行/修改」→ 继续或重新规划
+let pendingPlanApproval: { resolve: (ok: boolean) => void; timer: NodeJS.Timeout } | null = null;
 
-function makeConfirmer(sender: Electron.WebContents): (title: string, detail: string) => Promise<boolean> {
-  return (title: string, detail: string) => new Promise<boolean>((resolve) => {
-    const id = uuidv4();
-    const timer = setTimeout(() => {
-      pendingConfirmations.delete(id);
-      resolve(false); // 超时视为拒绝
-    }, 180_000);
-    pendingConfirmations.set(id, { resolve, timer });
-    if (sender.isDestroyed()) { clearTimeout(timer); pendingConfirmations.delete(id); resolve(false); return; }
-    sender.send('agent:confirm-request', { id, title, detail });
+function resolvePlanApproval(approved: boolean): void {
+  if (!pendingPlanApproval) return;
+  clearTimeout(pendingPlanApproval.timer);
+  pendingPlanApproval.resolve(approved);
+  pendingPlanApproval = null;
+}
+
+export function requestPlanApproval(): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    resolvePlanApproval(false); // 上一个未处理的请求视为拒绝
+    const timer = setTimeout(() => resolvePlanApproval(false), 180_000);
+    pendingPlanApproval = { resolve, timer };
   });
 }
 
-// 简单的 token 估算（中文≈1.5字/1token，英文≈4字/1token）
-function estimateTokens(text: string | any[]): number {
-  if (Array.isArray(text)) {
-    return text.reduce((sum, p) => sum + (typeof p === 'string' ? p.length : JSON.stringify(p).length) / 3, 0);
-  }
-  return Math.ceil(text.length / 3);
+/** "始终允许"授权表：存 settings，key = agent:grants */
+function loadGrants(): PermissionGrant[] {
+  try {
+    const db = getDatabase();
+    const stmt = db.prepare("SELECT value FROM settings WHERE key = 'agent:grants'");
+    if (stmt.step()) {
+      const raw = String((stmt.getAsObject() as any).value || '[]');
+      stmt.free();
+      return JSON.parse(raw);
+    }
+    stmt.free();
+  } catch {}
+  return [];
 }
 
-// 上下文裁剪：保留 system + 最近 N 条消息（最多 MAX_TOKENS）
-function trimMessages(messages: any[], maxTokens: number = 80000): any[] {
-  const systemMsgs = messages.filter((m: any) => m.role === 'system');
-  const otherMsgs = messages.filter((m: any) => m.role !== 'system');
+function saveGrants(grants: PermissionGrant[]): void {
+  execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ['agent:grants', JSON.stringify(grants)]);
+}
 
-  let total = systemMsgs.reduce((s: number, m: any) => s + estimateTokens(m.content), 0);
-  const kept: any[] = [];
+/** 是否已有持久授权：按工具名 + 可选路径前缀 */
+function hasGrant(tool: string, detail: string): boolean {
+  return loadGrants().some((g) => {
+    if (g.tool !== tool) return false;
+    if (!g.pathPrefix) return true;
+    // detail 常为 diff 预览或命令；简单包含判断即可覆盖路径前缀场景
+    return detail.includes(g.pathPrefix);
+  });
+}
 
-  // 从最新往旧遍历
-  for (let i = otherMsgs.length - 1; i >= 0; i--) {
-    const tok = estimateTokens(otherMsgs[i].content);
-    if (total + tok > maxTokens && kept.length >= 4) break; // 至少保留4条
-    total += tok;
-    kept.unshift(otherMsgs[i]);
+function makeConfirmer(sender: Electron.WebContents): (title: string, detail: string, tool?: string) => Promise<boolean> {
+  return (title: string, detail: string, tool?: string) => new Promise<boolean>((resolve) => {
+    // 低风险只读工具不弹窗；已授权的写操作直接放行
+    const risk: RiskLevel = tool
+      ? (['run_command'].includes(tool) ? 'high' : ['write_file', 'edit_file'].includes(tool) ? 'medium' : 'low')
+      : 'high';
+    if (risk === 'low' || (tool && hasGrant(tool, detail))) {
+      resolve(true);
+      return;
+    }
+    const id = uuidv4();
+    const timer = setTimeout(() => {
+      pendingConfirmations.delete(id);
+      pendingGrantContext.delete(id);
+      resolve(false); // 超时视为拒绝
+    }, 180_000);
+    pendingConfirmations.set(id, { resolve, timer });
+    pendingGrantContext.set(id, { tool, risk });
+    if (sender.isDestroyed()) {
+      clearTimeout(timer);
+      pendingConfirmations.delete(id);
+      pendingGrantContext.delete(id);
+      resolve(false);
+      return;
+    }
+    sender.send('agent:confirm-request', { id, title, detail, tool, risk } as PermissionRequestPayload);
+  });
+}
+
+/**
+ * 上下文压缩：超出预算时把较早的对话压成一条结构化摘要，
+ * 而不是直接丢弃（旧行为会让模型忘记已确认的决定，反复返工）。
+ */
+function prepareMessages(messages: any[], maxTokens: number = 80_000): any[] {
+  const result = compactMessages(messages, maxTokens);
+  if (result.compacted) {
+    logger.info(
+      `上下文压缩: ${messages.length} 条 → ${result.messages.length} 条` +
+        `（摘要 ${result.digestTokens} tokens，压缩掉 ${result.droppedCount} 条）`,
+    );
   }
-
-  logger.info(`上下文裁剪: ${messages.length} → ${systemMsgs.length + kept.length} 条, ~${Math.round(total)} tokens`);
-  return [...systemMsgs, ...kept];
+  return result.messages;
 }
 
 function execute(sql: string, params: any[] = [], skipSave = false): void {
@@ -76,6 +134,60 @@ function executeBatch(statements: Array<{ sql: string; params: any[] }>): void {
     db.run(stmt.sql, stmt.params);
   }
   saveDatabase();
+}
+
+/**
+ * Git 自动提交（Aider/Cline 风格）：设置 agent:auto_commit = 'true' 且本轮
+ * Agent 实际写入了文件时，自动 add + commit。任何失败都只记日志，不影响主流程。
+ */
+function runGit(args: string, cwd: string): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve) => {
+    exec(`git ${args}`, { cwd, timeout: 30_000, windowsHide: true, encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ ok: !error, output: ((stdout || '') + (stderr || '')).trim() });
+    });
+  });
+}
+
+async function autoCommitIfEnabled(
+  workspacePath: string,
+  checkpointId: string | undefined,
+  userRequest: string,
+): Promise<void> {
+  try {
+    if (!checkpointId) return;
+    const db = getDatabase();
+    const stmt = db.prepare("SELECT value FROM settings WHERE key = 'agent:auto_commit'");
+    let enabled = false;
+    if (stmt.step()) enabled = String((stmt.getAsObject() as any).value) === 'true';
+    stmt.free();
+    if (!enabled) return;
+
+    const { listCheckpointFiles } = await import('../agent/checkpoints');
+    const files = listCheckpointFiles(checkpointId);
+    if (files.length === 0) return;
+
+    const repo = await runGit('rev-parse --is-inside-work-tree', workspacePath);
+    if (!repo.ok || repo.output !== 'true') return;
+
+    const add = await runGit('add -A', workspacePath);
+    if (!add.ok) throw new Error(`git add 失败: ${add.output}`);
+    const staged = await runGit('diff --cached --name-only', workspacePath);
+    if (!staged.output.trim()) return; // 没有可提交内容（改动可能被拒绝/回滚）
+
+    const safeRequest = userRequest.replace(/[\r\n"]+/g, ' ').trim().slice(0, 80) || '自动提交';
+    const msg = `agent: ${safeRequest}`;
+    const commit = await runGit(`commit -m "${msg}"`, workspacePath);
+    if (!commit.ok) throw new Error(`git commit 失败: ${commit.output}`);
+    const hash = (await runGit('rev-parse --short HEAD', workspacePath)).output;
+    logger.info(`Git 自动提交: ${hash} ${msg}`);
+
+    const payload = { hash, message: msg, files: staged.output.split('\n').length };
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send('agent:auto-commit', payload);
+    }
+  } catch (e: any) {
+    logger.warn(`Git 自动提交失败（忽略）: ${e?.message}`);
+  }
 }
 
 function loadProviderConfig(providerId: string): { apiKey: string; baseUrl: string; extraHeaders?: Record<string, string> } | null {
@@ -115,6 +227,7 @@ export function registerChatHandlers(): void {
     let temperature: number | undefined;
     let maxTokens: number | undefined;
     let conversationId: string | undefined;
+    let skipUserPersist = false;
     let agentMode: boolean | undefined;
     let workspacePath: string | undefined;
 
@@ -134,6 +247,7 @@ export function registerChatHandlers(): void {
       temperature = optionalNumber(raw.temperature, 'temperature', { min: 0, max: 2 });
       maxTokens = optionalNumber(raw.maxTokens, 'maxTokens', { min: 1, max: 200_000, integer: true });
       conversationId = optionalString(raw.conversationId, 'conversationId', { max: 64 });
+      skipUserPersist = raw.skipUserPersist === true;
       agentMode = optionalBoolean(raw.agentMode, 'agentMode');
       workspacePath = optionalString(raw.workspacePath, 'workspacePath', { max: 4096 });
     } catch (e) {
@@ -179,8 +293,8 @@ export function registerChatHandlers(): void {
         return;
       }
 
-      // 上下文裁剪
-      const trimmedMessages = trimMessages(messages);
+      // 上下文压缩
+      const trimmedMessages = prepareMessages(messages);
       logger.info(`发送聊天: provider=${providerId}, model=${modelId}, msgs=${trimmedMessages.length}, hasKey=${!!providerConfig.apiKey}`);
 
       // 获取 MCP 工具列表
@@ -192,15 +306,8 @@ export function registerChatHandlers(): void {
       }));
       logger.info(`可用工具: ${tools.length} 个, agentMode=${!!agentMode}`);
 
-      // Agent 模式校验工作区
-      const useAgent = !!agentMode && supportsTools(providerId, modelId);
-      if (agentMode && !useAgent) {
-        win.webContents.send('chat:stream-chunk', {
-          type: 'error',
-          error: { message: '当前模型未验证工具调用能力，只能用于问答', code: 'TOOLS_UNSUPPORTED' },
-        });
-        return;
-      }
+      // 代码协作不再按模型白名单拦截；工具能否执行取决于适配器是否把 tools 发给接口。
+      const useAgent = !!agentMode;
       if (useAgent && (!workspacePath || !isWorkspaceApproved(workspacePath))) {
         win.webContents.send('chat:stream-chunk', {
           type: 'error',
@@ -210,6 +317,11 @@ export function registerChatHandlers(): void {
       }
 
       // 使用 AgentRunner 替代直接调用 modelRouter
+      const checkpointId = useAgent && workspacePath ? beginCheckpoint(workspacePath) : undefined;
+      if (checkpointId) {
+        win.webContents.send('agent:checkpoint', { id: checkpointId, files: [] as string[] });
+      }
+
       const stream = agentRunner.run({
         providerId,
         modelId,
@@ -224,21 +336,62 @@ export function registerChatHandlers(): void {
         agentMode: useAgent,
         cwd: workspacePath,
         requestConfirm: useAgent ? makeConfirmer(win.webContents) : undefined,
+        requestPlanApproval: useAgent ? requestPlanApproval : undefined,
+        checkpointId,
         onChunk: () => {}, // 暂不需要
       });
+      if (useAgent) setActiveConversation(conversationId);
 
       let fullContent = '';
       let thinkingContent = '';
       let toolTrace = '';
+      let usage = emptyUsage();
+      let interrupted = false;
+
+      // 结构化 Agent 轨迹：与渲染层 agent-bridge 的片段顺序保持一致，
+      // 存库后切换会话/重启仍能还原「思考→文本→工具卡片」交错视图。
+      const segments: Array<{ kind: 'text' | 'thinking' | 'tool'; text?: string; toolCallId?: string }> = [];
+      const toolCalls: Record<string, {
+        id: string; name: string; args: string; status: string;
+        output?: string; durationMs?: number;
+      }> = {};
+      const toolStarts = new Map<string, number>();
+      const appendSegment = (kind: 'text' | 'thinking', text: string) => {
+        if (!text) return;
+        const last = segments[segments.length - 1];
+        if (last && last.kind === kind) last.text = (last.text || '') + text;
+        else segments.push({ kind, text });
+      };
 
       for await (const chunk of stream) {
-        if (abortController.signal.aborted) break;
+        if (abortController.signal.aborted) {
+          interrupted = true;
+          break;
+        }
+        if (chunk.usage) usage = addUsage(emptyUsage(), chunk.usage);
+        if (chunk.type === 'done' && chunk.doneReason === 'error') interrupted = true;
 
-        if (chunk.textDelta) fullContent += chunk.textDelta;
-        if (chunk.thinkingDelta) thinkingContent += chunk.thinkingDelta;
+        if (chunk.textDelta) {
+          fullContent += chunk.textDelta;
+          appendSegment('text', chunk.textDelta);
+        }
+        if (chunk.thinkingDelta) {
+          thinkingContent += chunk.thinkingDelta;
+          appendSegment('thinking', chunk.thinkingDelta);
+        }
 
-        // 工具轨迹（用于持久化，纯文本可回放）
+        // 工具轨迹：结构化字段 + 纯文本兜底（旧消息仍按文本回放）
         if (chunk.type === 'tool-call' && chunk.toolCall) {
+          const tcId = chunk.toolCall.id;
+          toolStarts.set(tcId, Date.now());
+          toolCalls[tcId] = {
+            id: tcId,
+            name: chunk.toolCall.name,
+            args: chunk.toolCall.arguments || '',
+            status: 'running',
+          };
+          segments.push({ kind: 'tool', toolCallId: tcId });
+
           let argSummary = '';
           try {
             const args = JSON.parse(chunk.toolCall.arguments || '{}');
@@ -246,16 +399,29 @@ export function registerChatHandlers(): void {
           } catch { argSummary = chunk.toolCall.arguments.slice(0, 80); }
           toolTrace += `\n\n🔧 **${chunk.toolCall.name}** \`${argSummary}\``;
         } else if (chunk.type === 'tool-result' && chunk.toolResult) {
+          const tc = toolCalls[chunk.toolResult.id];
+          const started = toolStarts.get(chunk.toolResult.id);
+          if (started) toolStarts.delete(chunk.toolResult.id);
+          if (tc) {
+            tc.status = chunk.toolResult.success ? 'success' : 'error';
+            tc.output = chunk.toolResult.output || '';
+            if (started) tc.durationMs = Date.now() - started;
+          }
           toolTrace += chunk.toolResult.success ? ' ✅' : ` ❌ ${chunk.toolResult.output.slice(0, 200)}`;
         }
 
         win.webContents.send('chat:stream-chunk', chunk);
+        if (checkpointId && chunk.type === 'tool-result' && chunk.toolResult?.success && (chunk.toolResult.name === 'write_file' || chunk.toolResult.name === 'edit_file')) {
+          const { listCheckpointFiles } = await import('../agent/checkpoints');
+          win.webContents.send('agent:checkpoint', { id: checkpointId, files: listCheckpointFiles(checkpointId) });
+        }
 
         if (chunk.type === 'done' || chunk.type === 'error') break;
       }
 
       // 流结束后保存消息（使用批量写入，避免多次 saveDatabase）
-      if (fullContent || thinkingContent) {
+      let savedConversationId = conversationId;
+      if (fullContent || thinkingContent || toolTrace) {
         let convId = conversationId;
         const now = Math.floor(Date.now() / 1000);
         const batch: Array<{ sql: string; params: any[] }> = [];
@@ -281,7 +447,7 @@ export function registerChatHandlers(): void {
           }
         } else {
           // 已有对话：只保存本次新增的用户消息（messages 的最后一条用户消息）
-          const lastUserMsg = [...messages].reverse().find((m: any) => m.role === 'user');
+          const lastUserMsg = skipUserPersist ? null : [...messages].reverse().find((m: any) => m.role === 'user');
           if (lastUserMsg) {
             const msgId = uuidv4();
             batch.push({
@@ -296,12 +462,23 @@ export function registerChatHandlers(): void {
         const baseContent = thinkingContent
           ? `[思考过程]\n${thinkingContent}\n\n${fullContent}`
           : fullContent;
-        const content = toolTrace
+        const contentBody = toolTrace
           ? `${baseContent}\n\n---\n**Agent 执行记录**${toolTrace}`
           : baseContent;
+        const content = interrupted ? `[生成已中断，可在输入区继续]\n${contentBody}` : contentBody;
+        const tokenCount = usage.inputTokens + usage.outputTokens;
         batch.push({
-          sql: 'INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
-          params: [assistantId, convId!, 'assistant', content, now],
+          sql: 'INSERT INTO messages (id, conversation_id, role, content, token_count, segments_json, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          params: [
+            assistantId,
+            convId!,
+            'assistant',
+            content,
+            tokenCount || null,
+            segments.length ? JSON.stringify(segments) : null,
+            Object.keys(toolCalls).length ? JSON.stringify(toolCalls) : null,
+            now,
+          ],
         });
 
         // 更新对话元信息
@@ -313,6 +490,27 @@ export function registerChatHandlers(): void {
 
         // 一次性批量执行 + 单次保存
         executeBatch(batch);
+        savedConversationId = convId;
+      }
+      if (usage.inputTokens || usage.outputTokens) {
+        recordTokenUsage({
+          conversationId: savedConversationId,
+          providerId,
+          modelId,
+          usage,
+          interrupted,
+        });
+      }
+
+      // Git 自动提交：本轮真实写入过文件才触发
+      if (useAgent && !interrupted) {
+        const lastUser = [...messages].reverse().find((m: any) => m.role === 'user');
+        const lastUserText = typeof lastUser?.content === 'string'
+          ? lastUser.content
+          : Array.isArray(lastUser?.content)
+            ? (lastUser.content as any[]).map((p: any) => p?.text || '').join(' ')
+            : '';
+        await autoCommitIfEnabled(workspacePath!, checkpointId, lastUserText);
       }
     } catch (error) {
       logger.error('聊天请求失败', error as Error);
@@ -326,6 +524,34 @@ export function registerChatHandlers(): void {
     } finally {
       activeRequests.delete(requestId);
     }
+  });
+
+  ipcMain.handle('usage:summary', () => summarizeTokenUsage());
+
+  ipcMain.on('agent:plan-response', (_event, payload: { approved?: boolean }) => {
+    resolvePlanApproval(payload?.approved === true);
+  });
+
+  ipcMain.handle('agent:state-get', () => getAgentState());
+  ipcMain.handle('agent:hooks-list', () => require('../agent/hooks').loadHooks());
+  ipcMain.handle('agent:hooks-save', (_event, hooks: any[]) => {
+    require('../agent/hooks').saveHooks(hooks);
+    saveDatabase();
+    return true;
+  });
+
+  ipcMain.handle('agent:latest-checkpoint', async (_event, cwd: string) => {
+    const { latestCheckpoint } = await import('../agent/checkpoints');
+    if (!cwd) return null;
+    return latestCheckpoint(cwd);
+  });
+
+  ipcMain.handle('agent:undo-checkpoint', async (_event, id: string) => {
+    const { restoreCheckpoint, listCheckpointFiles } = await import('../agent/checkpoints');
+    const files = listCheckpointFiles(id);
+    if (files.length === 0) return { success: false, error: '这一轮没有已写入的文件' };
+    const result = await restoreCheckpoint(id);
+    return { success: true, restored: result.restored };
   });
 
   ipcMain.on('chat:stop', () => {
@@ -342,12 +568,30 @@ export function registerChatHandlers(): void {
   });
 
   // 渲染进程的命令确认结果
-  ipcMain.on('agent:confirm-response', (_event, payload: { id: string; allowed: boolean }) => {
+  ipcMain.on('agent:confirm-response', (_event, payload: { id: string; allowed: boolean; always?: boolean }) => {
     const pending = pendingConfirmations.get(payload?.id);
     if (pending) {
       clearTimeout(pending.timer);
       pendingConfirmations.delete(payload.id);
+      if (payload.allowed && payload.always) {
+        // 记录"始终允许"：从最近的确认请求里取工具名（存于 id 映射）
+        const ctx = pendingGrantContext.get(payload.id);
+        if (ctx?.tool) {
+          const grants = loadGrants();
+          if (!grants.some((g) => g.tool === ctx.tool && !g.pathPrefix)) {
+            grants.push({ key: uuidv4(), tool: ctx.tool, createdAt: Math.floor(Date.now() / 1000) });
+            saveGrants(grants);
+          }
+        }
+        pendingGrantContext.delete(payload.id);
+      }
       pending.resolve(!!payload.allowed);
     }
+  });
+
+  ipcMain.handle('agent:grants-list', () => loadGrants());
+  ipcMain.handle('agent:grants-revoke', (_event, key: string) => {
+    saveGrants(loadGrants().filter((g) => g.key !== key));
+    return true;
   });
 }

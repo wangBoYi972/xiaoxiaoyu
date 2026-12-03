@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { message } from 'antd';
 import api from '../../../api';
 import { useChatStore, type ChatMessage } from '../../stores/chat-store';
 import { useWorkspaceStore } from '../../stores/workspace-store';
@@ -6,13 +7,22 @@ import { respondPermission } from '../../agent-bridge';
 import { MessageList } from './MessageList';
 import { InputArea } from './InputArea';
 import { ComposerHeader } from './ComposerHeader';
+import { AgentOrchestrationPanel } from './AgentOrchestrationPanel';
 
 interface ChatViewProps {
   /** 常驻「对话」标签页在首条消息发出前还没有会话 id，允许为空 */
   conversationId?: string;
+  /** agent：独立窗口的空状态，标题居中、输入框跟在标题下面 */
+  layout?: 'default' | 'agent';
 }
 
-export default function ChatView({ conversationId }: ChatViewProps) {
+/** 结构化轨迹字段是 JSON 字符串；解析失败时退回纯文本 content，不让整条消息变成空白 */
+function parseStored<T>(raw: string | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+}
+
+export default function ChatView({ conversationId, layout = 'default' }: ChatViewProps) {
   const { messages, isStreaming, setConversationId, clearMessages, loadMessages } = useChatStore();
   const messageListRef = useRef<HTMLDivElement>(null);
   // 项目名的唯一真源是 workspace store（localStorage 只用于启动时恢复上次项目）
@@ -41,9 +51,14 @@ export default function ChatView({ conversationId }: ChatViewProps) {
           role: m.role as ChatMessage['role'],
           content: m.content,
           createdAt: m.createdAt,
+          // 新版消息有结构化轨迹就按卡片还原；老消息字段为空，继续用纯文本 content
+          segments: m.segmentsJson ? parseStored<any[]>(m.segmentsJson, []) : undefined,
+          toolCalls: m.toolCallsJson ? parseStored<Record<string, any>>(m.toolCallsJson, {}) : undefined,
         })));
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) void message.error(`加载历史消息失败：${err?.message || '未知错误'}`);
+      });
     return () => { cancelled = true; };
   }, [conversationId, setConversationId, clearMessages, loadMessages]);
 
@@ -58,10 +73,11 @@ export default function ChatView({ conversationId }: ChatViewProps) {
   }, [messages.length, isStreaming ? messages[messages.length - 1]?.content?.length : null]);
 
   return (
-    <div className="chat-root">
+    <div className={`chat-root ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
       <div ref={messageListRef} className="chat-scroll g-scroll">
+        <AgentOrchestrationPanel />
         {/* 空会话居中欢迎 */}
-        {!messages.length && (
+        {!messages.length && layout !== 'agent' && (
           <div className="chat-empty">
             <div className="chat-empty-mark">⌘</div>
             <div className="chat-empty-title">
@@ -71,7 +87,27 @@ export default function ChatView({ conversationId }: ChatViewProps) {
             </div>
           </div>
         )}
-        <MessageList messages={messages} isStreaming={isStreaming} onPermissionRespond={respondPermission} />
+        {!messages.length && layout === 'agent' && (
+          <div className="chat-empty agent-cook">
+            <div className="chat-empty-title">Let's cook</div>
+          </div>
+        )}
+        <MessageList
+          messages={messages}
+          isStreaming={isStreaming}
+          onPermissionRespond={respondPermission}
+          onRegenerate={async () => {
+            if (isStreaming) return;
+            const current = useChatStore.getState().messages;
+            let end = current.length;
+            while (end > 0 && current[end - 1].role === 'assistant') end -= 1;
+            if (end === 0 || current[end - 1].role !== 'user') return;
+            const dropped = current.slice(end);
+            useChatStore.getState().stashRegenerate(dropped);
+            useChatStore.setState({ messages: current.slice(0, end) });
+            useChatStore.getState().requestRegenerate();
+          }}
+        />
       </div>
 
       {/* 底部输入区 */}

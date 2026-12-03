@@ -1,12 +1,25 @@
 import { ipcMain } from 'electron';
-import * as pty from 'node-pty';
 import { isWorkspaceApproved } from './file.ipc';
 import { logger } from '../utils/logger';
+
+type PtyModule = typeof import('node-pty');
+let ptyModule: PtyModule | null | undefined;
+
+function loadPty(): PtyModule | null {
+  if (ptyModule !== undefined) return ptyModule;
+  try {
+    ptyModule = require('node-pty') as PtyModule;
+  } catch (error) {
+    ptyModule = null;
+    logger.error('[terminal] node-pty 未编译，终端暂不可用', error instanceof Error ? error : new Error(String(error)));
+  }
+  return ptyModule;
+}
 
 interface TerminalSession {
   id: string;
   ownerId: number;
-  process: pty.IPty;
+  process: import('node-pty').IPty;
 }
 
 const sessions = new Map<string, TerminalSession>();
@@ -39,6 +52,10 @@ export function registerTerminalHandlers(): void {
 
     const cols = Math.max(20, Math.min(500, Math.floor(data?.cols || 120)));
     const rows = Math.max(4, Math.min(300, Math.floor(data?.rows || 24)));
+    const pty = loadPty();
+    if (!pty) {
+      return { success: false, error: '终端组件尚未编译完成，请先重新编译 node-pty' };
+    }
     const shell = shellConfig();
     const id = `term_${Date.now().toString(36)}_${(++sessionSequence).toString(36)}`;
 

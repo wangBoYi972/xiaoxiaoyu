@@ -90,6 +90,9 @@ export interface Message {
   content: string;
   tokenCount?: number;
   files?: string;
+  /** Agent 结构化轨迹（JSON 字符串），老消息可能为空 */
+  segmentsJson?: string;
+  toolCallsJson?: string;
   createdAt: number;
 }
 
@@ -187,6 +190,7 @@ export interface ApiTransport {
     temperature?: number;
     maxTokens?: number;
     conversationId?: string;
+    skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件 / 执行命令 / 搜索） */
     agentMode?: boolean;
     /** Agent 工作区根目录（沙箱边界，必填于 agentMode） */
@@ -200,6 +204,8 @@ export interface ApiTransport {
   onAgentConfirmRequest(callback: (req: AgentConfirmRequest) => void): () => void;
   /** 回传用户是否允许执行该命令 */
   respondAgentConfirm(id: string, allowed: boolean): void;
+  /** 监听 Git 自动提交结果（仅桌面端） */
+  onAgentAutoCommit?(callback: (payload: { hash: string; message: string; files: number }) => void): () => void;
 
   // ========== Workspace ==========
   workspace: WorkspaceTransport;
@@ -207,12 +213,13 @@ export interface ApiTransport {
   // ========== Conversations ==========
   listConversations(): Promise<Conversation[]>;
   getConversation(id: string): Promise<Conversation | null>;
-  createConversation(data: { title?: string; modelId: string; providerId: string }): Promise<Conversation>;
+  createConversation(data: { title?: string; modelId: string; providerId: string; workspacePath?: string }): Promise<Conversation>;
   deleteConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;
 
   // ========== Messages ==========
   listMessages(conversationId: string): Promise<Message[]>;
+  deleteMessage(id: string): Promise<{ success: boolean }>;
 
   // ========== Settings ==========
   getSetting(key: string): Promise<string | null>;
@@ -279,4 +286,15 @@ export interface ApiTransport {
   deleteSkill(id: string): Promise<{ success: boolean; error?: string }>;
   exportSkill(id: string): Promise<string | null>;
   importSkill(jsonStr: string): Promise<{ success: boolean; error?: string }>;
+
+  getUsageSummary(): Promise<{
+    today: { inputTokens: number; outputTokens: number };
+    week: { inputTokens: number; outputTokens: number };
+    all: { inputTokens: number; outputTokens: number };
+    costUsd?: number;
+    byModel: Array<{ providerId: string; modelId: string; calls: number; inputTokens: number; outputTokens: number; costUsd?: number }>;
+    recent: Array<{ providerId: string; modelId: string; inputTokens: number; outputTokens: number; createdAt: number; interrupted: boolean }>;
+    byConversation: Array<{ conversationId: string; calls: number; inputTokens: number; outputTokens: number }>;
+  }>;
+  undoCheckpoint(id: string): Promise<{ success: boolean; error?: string; restored?: string[] }>;
 }

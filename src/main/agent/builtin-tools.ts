@@ -11,7 +11,9 @@ export interface ToolContext {
   /** 工作区根目录（沙箱边界） */
   cwd: string;
   /** 有副作用的工具执行前请求用户确认（由 chat.ipc 提供渲染进程弹窗实现） */
-  requestConfirm?: (title: string, detail: string) => Promise<boolean>;
+  requestConfirm?: (title: string, detail: string, tool?: string) => Promise<boolean>;
+  /** 本轮 Agent 改动检查点。写入前记下原文，供整轮撤销。 */
+  checkpointId?: string;
 }
 
 const MAX_OUTPUT_CHARS = 8 * 1024;
@@ -178,7 +180,7 @@ export function getBuiltinToolDefinitions(): ToolDefinition[] {
         required: ['query'],
       },
     },
-    {
+     {
       name: 'build_codebase_index',
       description:
         '为当前工作区建立/更新语义索引（向量化所有源码文件）。search_codebase 返回空或代码刚大改过时调用它，之后再用 search_codebase 检索。耗时可能较长。',
@@ -189,6 +191,59 @@ export function getBuiltinToolDefinitions(): ToolDefinition[] {
         },
       },
     },
+    {
+      name: 'git_status',
+      description: '查看当前仓库的 Git 状态：当前分支、已修改/已暂存/未跟踪文件。改完代码准备提交前先看一眼。',
+      parameters: { type: 'object', properties: {} },
+    },
+    {
+      name: 'git_diff',
+      description: '查看工作区的改动内容（unified diff）。用于提交前自查改了什么。',
+      parameters: {
+        type: 'object',
+        properties: {
+          staged: { type: 'boolean', description: 'true = 查看已暂存的改动，默认 false（未暂存）' },
+          file: { type: 'string', description: '只看某个文件，可选' },
+        },
+      },
+    },
+    {
+      name: 'git_log',
+      description: '查看最近的提交记录（oneline 格式），用于了解仓库历史与提交信息风格。',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: '条数，默认 10，上限 50' },
+        },
+      },
+    },
+    {
+      name: 'git_commit',
+      description: '把改动提交到 Git。会先把改动暂存（默认全部），再以给定 message 提交。提交前会请求用户确认。message 用一句话说明改了什么、为什么。',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: '提交说明（一句话，不要空泛）' },
+          files: {
+            type: 'array',
+            description: '只提交指定文件/目录，可选；省略则提交全部改动',
+            items: { type: 'string' },
+          },
+        },
+        required: ['message'],
+      },
+    },
+    {
+      name: 'git_create_branch',
+      description: '创建并切换到新分支。适合在动手改代码前隔离风险。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '分支名，例如 feature/login-fix' },
+        },
+        required: ['name'],
+      },
+    },
   ];
 }
 
@@ -196,6 +251,7 @@ export function isBuiltinTool(name: string): boolean {
   return [
     'list_dir', 'read_file', 'write_file', 'edit_file',
     'run_command', 'search_files', 'search_codebase', 'build_codebase_index',
+    'git_status', 'git_diff', 'git_log', 'git_commit', 'git_create_branch',
   ].includes(name);
 }
 
@@ -216,6 +272,11 @@ export async function executeBuiltinTool(
       case 'search_files': return await toolSearchFiles(ctx, args);
       case 'search_codebase': return await toolSearchCodebase(ctx, args);
       case 'build_codebase_index': return await toolBuildIndex(ctx, args);
+      case 'git_status': return await toolGitStatus(ctx);
+      case 'git_diff': return await toolGitDiff(ctx, args);
+      case 'git_log': return await toolGitLog(ctx, args);
+      case 'git_commit': return await toolGitCommit(ctx, args);
+      case 'git_create_branch': return await toolGitCreateBranch(ctx, args);
       default: return { success: false, output: `未知工具: ${name}` };
     }
   } catch (e: any) {
@@ -270,8 +331,12 @@ async function toolWriteFile(ctx: ToolContext, args: any) {
     if (error?.code !== 'ENOENT') throw error;
   }
   if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(args.path, before, args.content));
+    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(args.path, before, args.content), 'write_file');
     if (!allowed) return { success: false, output: '用户拒绝了文件改动' };
+  }
+  if (ctx.checkpointId) {
+    const { rememberBeforeWrite } = await import('./checkpoints');
+    await rememberBeforeWrite(ctx.checkpointId, filePath, before);
   }
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await writeAtomically(filePath, args.content);
@@ -300,8 +365,12 @@ async function toolEditFile(ctx: ToolContext, args: any) {
     ? content.split(oldStr).join(newStr)
     : content.replace(oldStr, newStr);
   if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(p, content, updated));
+    const allowed = await ctx.requestConfirm('应用文件改动', previewChange(p, content, updated), 'edit_file');
     if (!allowed) return { success: false, output: '用户拒绝了文件改动' };
+  }
+  if (ctx.checkpointId) {
+    const { rememberBeforeWrite } = await import('./checkpoints');
+    await rememberBeforeWrite(ctx.checkpointId, filePath, content);
   }
   await writeAtomically(filePath, updated);
   logger.info(`Agent 编辑文件: ${filePath}`);
@@ -321,7 +390,7 @@ async function toolRunCommand(ctx: ToolContext, args: any) {
 
   // 用户确认
   if (ctx.requestConfirm) {
-    const allowed = await ctx.requestConfirm('执行终端命令', command);
+    const allowed = await ctx.requestConfirm('执行终端命令', command, 'run_command');
     if (!allowed) {
       return { success: false, output: '用户拒绝了该命令的执行' };
     }
@@ -480,4 +549,104 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// ============ Git 工具 ============
+
+function runGit(args: string, cwd: string, timeout = 30_000): Promise<{ ok: boolean; output: string; raw: string }> {
+  return new Promise((resolve) => {
+    exec(`git ${args}`, { cwd: path.resolve(cwd), timeout, windowsHide: true, encoding: 'utf8' }, (error, stdout, stderr) => {
+      const raw = (stdout || '') + (stderr || '');
+      resolve({ ok: !error, output: raw.trim() || (error ? `退出码 ${error.code ?? '?'}` : ''), raw });
+    });
+  });
+}
+
+/** 非 git 仓库时返回统一失败，避免每次都让模型猜 */
+async function ensureRepo(ctx: ToolContext): Promise<{ success: boolean; output: string }> {
+  const r = await runGit('rev-parse --is-inside-work-tree', ctx.cwd);
+  if (!r.ok || r.output !== 'true') {
+    return { success: false, output: `工作区不是 Git 仓库（${ctx.cwd}），无法执行 git 操作` };
+  }
+  return { success: true, output: '' };
+}
+
+async function toolGitStatus(ctx: ToolContext): Promise<{ success: boolean; output: string }> {
+  const repo = await ensureRepo(ctx);
+  if (!repo.success) return repo;
+  const branch = await runGit('branch --show-current', ctx.cwd);
+  const status = await runGit('status --porcelain=v1 -u', ctx.cwd);
+  if (!status.output) {
+    return { success: true, output: `分支 ${branch.output || 'HEAD'}：工作区干净，没有未提交改动` };
+  }
+  const lines = status.raw.split('\n')
+    .filter((l) => l.trim())  // 注意：不能用整体 trim 后的 output，porcelain 首行的前导空格是状态列
+    .map((l) => {
+    const code = l.slice(0, 2).trim();
+    const file = l.slice(3).trim();
+    const mark = code.includes('?') ? '未跟踪' : code.includes('D') ? '已删除' : code.includes('A') ? '新增' : code.includes('M') ? '已修改' : code;
+    return `- [${mark}] ${file}`;
+  });
+  return { success: true, output: `分支 ${branch.output || 'HEAD'}，${lines.length} 个改动：\n${truncate(lines.join('\n'))}` };
+}
+
+async function toolGitDiff(ctx: ToolContext, args: any): Promise<{ success: boolean; output: string }> {
+  const repo = await ensureRepo(ctx);
+  if (!repo.success) return repo;
+  const base = args?.staged === true || args?.staged === 'true' ? '--cached' : '';
+  const fileArg = args?.file ? ` -- ${JSON.stringify(String(args.file))}` : '';
+  const r = await runGit(`diff ${base}${fileArg}`, ctx.cwd);
+  if (!r.ok) return { success: false, output: r.output };
+  return { success: true, output: r.output ? truncate(r.output, MAX_FILE_CHARS) : '(无改动)' };
+}
+
+async function toolGitLog(ctx: ToolContext, args: any): Promise<{ success: boolean; output: string }> {
+  const repo = await ensureRepo(ctx);
+  if (!repo.success) return repo;
+  const limit = Math.max(1, Math.min(50, parseInt(args?.limit, 10) || 10));
+  const r = await runGit(`log --oneline -n ${limit}`, ctx.cwd);
+  return r.ok
+    ? { success: true, output: r.output || '(还没有提交记录)' }
+    : { success: false, output: r.output };
+}
+
+async function toolGitCommit(ctx: ToolContext, args: any): Promise<{ success: boolean; output: string }> {
+  const message = String(args?.message || '').trim();
+  if (!message) throw new Error('缺少 message 参数');
+  const repo = await ensureRepo(ctx);
+  if (!repo.success) return repo;
+
+  // 暂存：指定文件则逐个 add，否则全量 add
+  if (Array.isArray(args?.files) && args.files.length > 0) {
+    const paths = args.files.map((f: any) => JSON.stringify(String(f))).join(' ');
+    const add = await runGit(`add -- ${paths}`, ctx.cwd);
+    if (!add.ok) return { success: false, output: `git add 失败: ${add.output}` };
+  } else {
+    const add = await runGit('add -A', ctx.cwd);
+    if (!add.ok) return { success: false, output: `git add 失败: ${add.output}` };
+  }
+  const staged = await runGit('diff --cached --name-only', ctx.cwd);
+  if (!staged.output.trim()) return { success: true, output: '(没有可提交的改动)' };
+
+  const safeMsg = message.replace(/[\r\n"]+/g, ' ').slice(0, 200);
+  if (ctx.requestConfirm) {
+    const allowed = await ctx.requestConfirm('Git 提交', `提交 ${staged.output.split('\n').length} 个文件：\n${staged.output}\n\n提交信息：${safeMsg}`, 'git_commit');
+    if (!allowed) return { success: false, output: '用户拒绝了这次提交' };
+  }
+  const commit = await runGit(`commit -m "${safeMsg}"`, ctx.cwd);
+  if (!commit.ok) return { success: false, output: `git commit 失败: ${commit.output}` };
+  const hash = await runGit('rev-parse --short HEAD', ctx.cwd);
+  logger.info(`Agent git commit: ${hash.output} ${safeMsg}`);
+  return { success: true, output: `已提交 ${hash.output}：${safeMsg}\n${staged.output}` };
+}
+
+async function toolGitCreateBranch(ctx: ToolContext, args: any): Promise<{ success: boolean; output: string }> {
+  const name = String(args?.name || '').trim();
+  if (!name || /[^\w./\-]/.test(name)) throw new Error('缺少 name 参数或分支名含非法字符');
+  const repo = await ensureRepo(ctx);
+  if (!repo.success) return repo;
+  const r = await runGit(`checkout -b ${JSON.stringify(name)}`, ctx.cwd);
+  return r.ok
+    ? { success: true, output: `已创建并切换到分支 ${name}` }
+    : { success: false, output: `创建分支失败: ${r.output}` };
 }

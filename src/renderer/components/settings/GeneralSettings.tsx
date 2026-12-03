@@ -4,7 +4,7 @@ import { Select, Slider, Switch, Typography, Card, Space, Button, Image, Input, 
 import {
   TranslationOutlined, BgColorsOutlined, FontSizeOutlined,
   SendOutlined, RocketOutlined, PictureOutlined, DeleteOutlined, EyeOutlined,
-  UserOutlined, MailOutlined, SafetyOutlined,
+  UserOutlined, MailOutlined, SafetyOutlined, AppstoreOutlined,
 } from '@ant-design/icons';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useAuthStore } from '../../stores/auth-store';
@@ -97,8 +97,8 @@ export function GeneralSettings() {
       setSavingSmtp(false);
     }
   };
-  const { theme, language, fontSize, autoLaunch, sendWithEnter, bgImage, bgOpacity,
-    setTheme, setLanguage, setFontSize, setAutoLaunch, setSendWithEnter, setBgImage, setBgOpacity } = useSettingsStore();
+  const { theme, language, fontSize, autoLaunch, startScreen, sendWithEnter, bgImage, bgOpacity,
+    setTheme, setLanguage, setFontSize, setAutoLaunch, setStartScreen, setSendWithEnter, setBgImage, setBgOpacity } = useSettingsStore();
 
   const handleUploadBg = async () => {
     const files = await api.openFileDialog({ filters: [{ name: '图片', extensions: ['png','jpg','jpeg','webp','bmp'] }] });
@@ -244,6 +244,11 @@ export function GeneralSettings() {
         <Switch checked={sendWithEnter} onChange={setSendWithEnter}
           checkedChildren={<span style={{ fontSize: 11 }}>Enter</span>}
           unCheckedChildren={<span style={{ fontSize: 11 }}>Ctrl+Enter</span>} style={{ minWidth: 80 }} />
+      </SettingCard>
+
+      <SettingCard icon={<AppstoreOutlined />} title="启动后进入" description="下次打开应用时显示的界面">
+        <Select size="small" value={startScreen} onChange={setStartScreen} style={{ width: 140, borderRadius: 8 }}
+          options={[{ label: 'IDE 界面', value: 'ide' }, { label: 'Agent 界面', value: 'agent' }]} />
       </SettingCard>
 
       <SettingCard icon={<RocketOutlined />} title="开机自启" description="启动系统时自动运行小小榆">

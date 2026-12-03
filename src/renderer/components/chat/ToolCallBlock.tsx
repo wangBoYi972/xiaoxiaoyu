@@ -70,7 +70,7 @@ const TOOL_META: Record<string, { icon: React.ReactNode; label: string; summariz
     label: 'List',
     summarize: (a) => a?.path || '.',
   },
-  search_code: {
+  search_files: {
     icon: <SearchOutlined />,
     label: 'Search',
     summarize: (a) => {
@@ -79,12 +79,21 @@ const TOOL_META: Record<string, { icon: React.ReactNode; label: string; summariz
       return `${q}${p}`;
     },
   },
+  search_codebase: {
+    icon: <SearchOutlined />,
+    label: 'Codebase',
+    summarize: (a) => a?.query || a?.pattern || '语义检索',
+  },
+  build_codebase_index: {
+    icon: <CodeOutlined />,
+    label: 'Index',
+    summarize: (a) => a?.path || '建立索引',
+  },
   run_command: {
     icon: <PlayCircleOutlined />,
     label: 'Bash',
     summarize: (a) => a?.command || a?.cmd || '',
   },
-  write_todos: { icon: <CodeOutlined />, label: 'Todos', summarize: () => '' },
 };
 
 function metaOf(name: string) {

@@ -1,6 +1,6 @@
 import api, { type SkillItem } from '../../../api';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Button, Dropdown, Image, Popover, Slider, Typography, Tooltip } from 'antd';
+import { Button, Dropdown, Image, Popover, Slider, Switch, Typography, Tooltip, message } from 'antd';
 import {
   SendOutlined,
   PauseCircleOutlined,
@@ -16,10 +16,20 @@ import { useModelStore } from '../../stores/model-store';
 import { useConversationStore } from '../../stores/conversation-store';
 import { useWorkspaceStore, tabId, type Tab } from '../../stores/workspace-store';
 import { useRunnerStore } from '../../stores/runner-store';
+import { readEditorSelection } from '../../editor/editor-registry';
+import type { FileNode } from '../../stores/workspace-store';
 import { handleToolCall, handleToolResult, subscribeAgentConfirm, appendTextDelta, appendThinkingDelta } from '../../agent-bridge';
 
 // Node 20+/Chromium 原生 UUID（替代 uuid 包，规避 GHSA-w5hq-g745-h8pq）
 const uuidv4 = (): string => crypto.randomUUID();
+
+function flattenFiles(nodes: FileNode[] = [], acc: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.type === 'file') acc.push(node.path);
+    else if (node.children) flattenFiles(node.children, acc);
+  }
+  return acc;
+}
 
 const { Text } = Typography;
 
@@ -40,15 +50,18 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [temperature, setTemperature] = useState(0.7);
   const [showParams, setShowParams] = useState(false);
-  const [agentMode, setAgentMode] = useState(false);
+  const [agentMode, setAgentMode] = useState(true);
   const [masterOpen, setMasterOpen] = useState(false);
   const [skills, setSkills] = useState<SkillItem[]>(FALLBACK_SKILLS);
   const [selectedSkillId, setSelectedSkillId] = useState('coder');
-  const textAreaRef = useRef<any>(null);
+  const [checkpointId, setCheckpointId] = useState<string | null>(null);
+  const [canResume, setCanResume] = useState(false);
+  const [mentions, setMentions] = useState<string[]>([]);
+  const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
   const workspace = useWorkspaceStore((s) => s.workspace);
   const { messages, isStreaming, conversationId, addMessage, appendToLastMessage, appendThinking, setStreaming, setConversationId, setError } = useChatStore();
-  const { activeProviderId, activeModelId, availableModels } = useModelStore();
+  const { activeProviderId, activeModelId } = useModelStore();
   const { createConversation } = useConversationStore();
   const selectedSkill = skills.find((skill) => skill.id === selectedSkillId) || skills[0] || FALLBACK_SKILLS[0];
 
@@ -61,6 +74,20 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     }).catch(() => {});
     return () => { alive = false; };
   }, [selectedSkillId]);
+
+  useEffect(() => {
+    if (!workspace || !window.electronAPI?.latestCheckpoint) return;
+    window.electronAPI.latestCheckpoint(workspace.path).then((latest) => {
+      if (latest?.id && latest.files?.length) setCheckpointId(latest.id);
+    }).catch(() => {});
+  }, [workspace?.path]);
+
+  useEffect(() => {
+    const off = window.electronAPI?.onAgentCheckpoint?.((payload) => {
+      setCheckpointId(payload.files && payload.files.length > 0 ? payload.id : null);
+    });
+    return () => off?.();
+  }, []);
 
   const handleFileSelect = async () => {
     const files = await api.openFileDialog({ filters: [{ name: '图片', extensions: ['png','jpg','jpeg','gif','webp','bmp'] }] });
@@ -75,12 +102,34 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     setImages((p) => [...p, ...imgs]);
   };
 
-  /** 发起一次聊天请求（用于手动输入、快捷启动项目等） */
-  const sendText = useCallback(async (text: string) => {
-    if (!text.trim() && !images.length) return;
-    if (isStreaming) return;
+  const restoreRegenerate = (assistantMsgId: string) => {
+    const backup = useChatStore.getState().clearRegenerateBackup();
+    if (!backup?.length) return;
+    useChatStore.setState((state) => ({
+      messages: [...state.messages.filter((message) => message.id !== assistantMsgId), ...backup],
+    }));
+  };
 
-    const finalText = text.trim() || '请描述这张图片';
+  /** 发起一次聊天请求（用于手动输入、快捷启动项目等） */
+  const sendText = useCallback(async (text: string, mode?: 'reuse') => {
+    const reuse = mode === 'reuse';
+    const currentMessages = reuse ? useChatStore.getState().messages : messages;
+    if (isStreaming) return;
+    if (!reuse && !text.trim() && !images.length) return;
+    if (reuse && currentMessages[currentMessages.length - 1]?.role !== 'user') return;
+
+    let finalText = text.trim() || '请描述这张图片';
+    if (mentions.length && window.electronAPI?.file?.readText) {
+      const blocks: string[] = [];
+      for (const filePath of mentions) {
+        try {
+          const content = await window.electronAPI.file.readText(filePath);
+          const body = content?.content || '';
+          blocks.push(`文件 ${filePath}:\n${String(body).slice(0, 8000)}`);
+        } catch { /* 引用失败不阻断发送 */ }
+      }
+      if (blocks.length) finalText = `${finalText}\n\n---\n引用\n${blocks.join('\n\n')}`;
+    }
 
     let msgContent: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
     if (images.length > 0) {
@@ -89,9 +138,13 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       msgContent = finalText;
     }
 
-    addMessage({ id: uuidv4(), role: 'user', content: finalText, images: images.length > 0 ? [...images] : undefined, createdAt: Math.floor(Date.now() / 1000) });
-    setInput('');
-    setImages([]);
+    if (!reuse) {
+      addMessage({ id: uuidv4(), role: 'user', content: finalText, images: images.length > 0 ? [...images] : undefined, createdAt: Math.floor(Date.now() / 1000) });
+      setInput('');
+      setImages([]);
+      setMentions([]);
+    }
+    setCanResume(false);
     const assistantMsgId = uuidv4();
     addMessage({ id: assistantMsgId, role: 'assistant', content: '', isStreaming: true, createdAt: Math.floor(Date.now() / 1000) });
     setStreaming(true);
@@ -102,18 +155,20 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       if (newId) { convId = newId; setConversationId(newId); }
     }
     if (!convId) {
-      const c = await createConversation(finalText.slice(0, 50), activeModelId, activeProviderId);
+      const c = await createConversation(finalText.slice(0, 50), activeModelId, activeProviderId, useWorkspaceStore.getState().workspace?.path);
       convId = c.id;
       setConversationId(convId);
     }
 
-    const msgHistory = [
-      ...messages.map((m) => {
-        if (m.images?.length) return { role: m.role, content: [{ type: 'text', text: m.content }, ...m.images.map((img: ImageAttachment) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } }))] };
-        return { role: m.role, content: m.content };
-      }),
-      { role: 'user' as const, content: msgContent },
-    ];
+    const msgHistory = reuse
+      ? currentMessages.map((m) => ({ role: m.role, content: m.content }))
+      : [
+        ...currentMessages.map((m) => {
+          if (m.images?.length) return { role: m.role, content: [{ type: 'text', text: m.content }, ...m.images.map((img: ImageAttachment) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } }))] };
+          return { role: m.role, content: m.content };
+        }),
+        { role: 'user' as const, content: msgContent },
+      ];
 
     let cleanup: (() => void) | null = null;
     let unsubscribeConfirm: (() => void) | null = null;
@@ -154,12 +209,23 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
           handleToolResult(assistantMsgId, chunk.toolResult);
         } else if (chunk.type === 'error' && chunk.error) {
           isDone = true;
+          setCanResume(true);
+          if (reuse) restoreRegenerate(assistantMsgId);
           if (rafId !== null) { cancelAnimationFrame(rafId); }
           flushPending();
           setError(chunk.error.message);
           return;
         } else if (chunk.type === 'done') {
           isDone = true;
+          if (chunk.doneReason === 'error') {
+            setCanResume(true);
+            if (reuse) restoreRegenerate(assistantMsgId);
+          } else if (reuse) {
+            const backup = useChatStore.getState().clearRegenerateBackup();
+            for (const message of backup || []) {
+              api.deleteMessage(message.id).catch(() => {});
+            }
+          }
         } else {
           return;
         }
@@ -171,19 +237,8 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       unsubscribeConfirm = subscribeAgentConfirm();
 
       const workspacePath = useWorkspaceStore.getState().workspace?.path;
-      const activeModel = availableModels.find((model) => model.id === activeModelId);
-      const canUseTools = !!activeModel?.supportsTools;
-      // 只有显式开启「代码大师」、已打开工作区且模型已验证支持工具时才允许 Agent 操作项目。
-      const effectiveAgentMode = agentMode && selectedSkill.id === 'coder' && canUseTools && !!workspacePath && !!isElectron;
-
-      if (agentMode && selectedSkill.id === 'coder' && !canUseTools) {
-        addMessage({
-          id: uuidv4(),
-          role: 'system',
-          content: '当前模型仅支持问答，未验证工具调用能力，已关闭代码协作。请选择支持工具调用的云端模型后再开启。',
-          createdAt: Math.floor(Date.now() / 1000),
-        });
-      }
+      const inAgentWindow = window.location.hash.includes('/agent');
+      const effectiveAgentMode = (inAgentWindow || (agentMode && selectedSkill.id === 'coder')) && !!activeModelId && !!workspacePath && !!isElectron;
 
 
       await api.sendChatMessage({
@@ -194,16 +249,30 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
         systemPrompt: selectedSkill.systemPrompt || undefined,
         maxTokens: 4096,
         conversationId: convId,
+        skipUserPersist: reuse,
         agentMode: effectiveAgentMode,
         workspacePath: effectiveAgentMode ? workspacePath : undefined,
       });
       cleanupAll();
-    } catch (err: any) { setError(err.message || '发送失败'); setStreaming(false); cleanupAll(); }
-  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, availableModels, temperature, onFirstSend, agentMode, selectedSkill]);
+    } catch (err: any) {
+      if (reuse) restoreRegenerate(assistantMsgId);
+      setError(err.message || '发送失败');
+      setStreaming(false);
+      cleanupAll();
+    }
+  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, temperature, onFirstSend, agentMode, selectedSkill]);
 
   const handleSend = useCallback(() => {
     sendText(input);
   }, [sendText, input]);
+
+  const regenerateTick = useChatStore((s) => s.regenerateTick);
+  const seenRegenerate = useRef(0);
+  useEffect(() => {
+    if (!regenerateTick || regenerateTick === seenRegenerate.current) return;
+    seenRegenerate.current = regenerateTick;
+    void sendText('', 'reuse');
+  }, [regenerateTick, sendText]);
 
   /** 打开（或复用）「运行」终端标签，不自动启动 */
   const openRunPanel = useCallback(() => {
@@ -276,6 +345,26 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     return () => window.removeEventListener('keydown', onKey);
   }, [isElectron, workspace, isStreaming, openWorkspace, openRunPanel]);
 
+  const [remoteMentions, setRemoteMentions] = useState<Array<{ kind: 'file' | 'symbol'; path: string; line?: number; label: string }>>([]);
+  const mentionQuery = input.match(/@([\w./\\-]*)$/)?.[1] ?? null;
+  useEffect(() => {
+    if (!workspace || !mentionQuery || mentionQuery.length < 1 || !window.electronAPI?.searchMentions) {
+      setRemoteMentions([]);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      window.electronAPI.searchMentions(workspace.path, mentionQuery).then((result) => {
+        if (alive && result?.success) setRemoteMentions(result.hits || []);
+      }).catch(() => {});
+    }, 180);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [workspace, mentionQuery]);
+
+  const mentionFiles = mentionQuery === null || !workspace ? [] : flattenFiles(workspace.fileTree)
+    .filter((filePath) => filePath.toLowerCase().includes(mentionQuery.toLowerCase()))
+    .slice(0, 8);
+
   return (
     <div style={{ width: '100%' }}>
       {/* 图片预览 */}
@@ -316,6 +405,23 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
       {/* 玻璃输入容器 */}
       <div className="composer">
+        {workspace && mentionQuery !== null && (remoteMentions.length > 0 || mentionFiles.length > 0) && (
+          <div className="g-scroll" style={{ maxHeight: 180, overflow: 'auto', padding: '6px 8px' }}>
+            {(remoteMentions.length > 0 ? remoteMentions : mentionFiles.map((filePath) => ({ kind: 'file' as const, path: filePath, label: filePath }))).map((hit) => (
+              <button
+                key={`${hit.kind}:${hit.label}`}
+                type="button"
+                className="g-chip"
+                style={{ display: 'block', marginBottom: 4 }}
+                onClick={() => {
+                  setMentions((prev) => prev.includes(hit.path) ? prev : [...prev, hit.path]);
+                  const insert = hit.kind === 'symbol' ? `@${hit.label} ` : `@${hit.label} `;
+                  setInput((prev) => prev.replace(/@[\w./\\-]*$/, insert));
+                }}
+              >{hit.kind === 'symbol' ? '符号 ' : '文件 '}{hit.label}</button>
+            ))}
+          </div>
+        )}
         <textarea
           ref={textAreaRef}
           className="composer-input g-scroll"
@@ -344,6 +450,35 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
           <button className="g-icon-btn" onClick={handleFileSelect} title="上传图片">
             <PictureOutlined />
           </button>
+          <button
+            className="g-icon-btn"
+            title="把编辑器里选中的代码加进这条消息"
+            onClick={() => {
+              const selection = readEditorSelection();
+              if (!selection) return;
+              setInput((prev) => `${prev}${prev ? '\n' : ''}选中代码 ${selection.path}:\n${selection.text}\n`);
+            }}
+          >
+            <CodeOutlined />
+          </button>
+          {checkpointId && (
+            <button
+              className="g-chip"
+              title="撤销本轮 Agent 已写入的文件"
+              onClick={async () => {
+                const result = await api.undoCheckpoint(checkpointId);
+                if (result?.success) {
+                  message.success(`已撤销 ${result.restored?.length || 0} 个文件`);
+                  setCheckpointId(null);
+                } else {
+                  message.warning(result?.error || '没有可撤销的改动');
+                }
+              }}
+            >撤销本轮</button>
+          )}
+          {canResume && !isStreaming && (
+            <button className="g-chip" onClick={() => sendText('上一次回复中断了，请从断点继续完成，不要重复已经给出的内容。')}>继续</button>
+          )}
 
           {/* 代码大师 / Agent 模式：IDE 风格下拉菜单 */}
           <Dropdown
@@ -378,17 +513,14 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
               },
             }}
             dropdownRender={(menu) => (
-              <>
+              <div className="master-menu">
                 <div className="master-menu-title"><CodeOutlined /> 选择技能</div>
                 {menu}
-                {workspace && selectedSkill.id === 'coder' && (
-                  <button
-                    type="button"
-                    className="master-menu-agent-toggle"
-                    onClick={() => setAgentMode((enabled) => !enabled)}
-                  >
-                    {agentMode ? '关闭代码协作' : '开启代码协作'}
-                  </button>
+                {selectedSkill.id === 'coder' && (
+                  <div className="master-menu-agent-toggle" onClick={(event) => event.stopPropagation()}>
+                    <span>代码协作</span>
+                    <Switch size="small" checked={agentMode} onChange={setAgentMode} />
+                  </div>
                 )}
                 <div className="master-menu-footer">
                   {workspace ? (
@@ -403,7 +535,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
                     {selectedSkill.name}
                   </span>
                 </div>
-              </>
+              </div>
             )}
           >
             <button
@@ -476,6 +608,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
               onClick={() => {
                 api.stopGeneration();
                 setStreaming(false);
+                setCanResume(true);
               }}
             >
               <PauseCircleOutlined />

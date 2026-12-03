@@ -1,10 +1,26 @@
 import { Tray, Menu, BrowserWindow, app, nativeImage } from 'electron';
 import path from 'path';
+import { getMainWindow, createMainWindow } from '../window/main-window';
+import { getAgentWindow } from '../window/agent-window';
 
 let tray: Tray | null = null;
 const isMac = process.platform === 'darwin';
 
-export function setupTray(mainWindow: BrowserWindow): void {
+function focusAppWindow(): BrowserWindow {
+  const ide = getMainWindow();
+  const agent = getAgentWindow();
+  const visible = [ide, agent].find((win) => win && !win.isDestroyed() && win.isVisible());
+  const existing = visible || [ide, agent].find((win) => win && !win.isDestroyed());
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return existing;
+  }
+  return createMainWindow();
+}
+
+export function setupTray(): void {
   // macOS 托盘用 png，Windows 用 ico
   let iconPath: string;
   if (app.isPackaged) {
@@ -32,19 +48,22 @@ export function setupTray(mainWindow: BrowserWindow): void {
   const contextMenu = Menu.buildFromTemplate([
     {
       label: '显示主窗口',
-      click: () => { mainWindow.show(); mainWindow.focus(); },
+      click: () => { focusAppWindow(); },
     },
     {
       label: '新建对话',
       click: () => {
-        mainWindow.show(); mainWindow.focus();
-        mainWindow.webContents.send('app:new-chat');
+        const win = focusAppWindow();
+        win.webContents.send('app:new-chat');
       },
     },
     { type: 'separator' },
     {
       label: '设置',
-      click: () => { mainWindow.show(); mainWindow.webContents.send('app:open-settings'); },
+      click: () => {
+        const win = focusAppWindow();
+        win.webContents.send('app:open-settings');
+      },
     },
     { type: 'separator' },
     {
@@ -57,8 +76,7 @@ export function setupTray(mainWindow: BrowserWindow): void {
   tray.setContextMenu(contextMenu);
 
   tray.on('double-click', () => {
-    mainWindow.show();
-    mainWindow.focus();
+    focusAppWindow();
   });
 }
 

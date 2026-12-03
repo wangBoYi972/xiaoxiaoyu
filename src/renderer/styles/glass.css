@@ -734,21 +734,12 @@
 .master-menu-agent-toggle {
   display: flex;
   align-items: center;
-  width: calc(100% - 16px);
+  justify-content: space-between;
   margin: 4px 8px 0;
   padding: 8px 10px;
-  border: 1px solid var(--g-stroke);
-  border-radius: var(--r-sm);
-  background: transparent;
+  border-top: 1px solid var(--g-stroke);
   color: var(--text-secondary);
-  font: inherit;
   font-size: 12px;
-  cursor: pointer;
-}
-.master-menu-agent-toggle:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--accent);
 }
 .master-menu-title {
   display: flex;
@@ -761,14 +752,20 @@
   letter-spacing: 0.04em;
   border-bottom: 1px solid var(--g-stroke);
 }
-.master-skills-dropdown .ant-dropdown {
+.master-menu {
   width: 324px;
-  padding: 0;
   overflow: hidden;
   border: 1px solid var(--g-stroke-strong);
   border-radius: 12px;
   background: var(--g-overlay);
   box-shadow: var(--g-shadow), inset 0 1px 0 var(--g-sheen-top);
+}
+.master-skills-dropdown.ant-dropdown,
+.master-skills-dropdown .ant-dropdown {
+  width: 324px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .master-skills-dropdown .ant-dropdown-menu {
   max-height: 330px;
@@ -2981,3 +2978,83 @@
 }
 
 
+
+/* ---------- Agent 编排面板（Plan / Todo / 子代理） ---------- */
+.agent-orchestration {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: var(--g-radius-lg, 12px);
+  background: color-mix(in srgb, var(--g-panel-bg, var(--code-surface)) 88%, transparent);
+  border: 1px solid var(--g-stroke);
+  box-shadow: inset 0 1px 0 var(--g-sheen-top);
+}
+.orch-section + .orch-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--g-stroke);
+}
+.orch-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+.orch-tag { margin-left: 6px; font-size: 10px; }
+.orch-count { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
+.orch-goal {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
+.orch-steps, .orch-todos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.orch-step, .orch-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.orch-step-icon { flex-shrink: 0; margin-top: 2px; color: var(--text-tertiary); }
+.orch-step.is-running .orch-step-icon, .orch-todo.is-in_progress { color: var(--accent); }
+.orch-step.is-done .orch-step-icon, .orch-todo.is-completed { color: var(--success, #10b981); }
+.orch-step.is-skipped .orch-step-icon { opacity: 0.5; }
+.orch-step-detail {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+  white-space: pre-wrap;
+}
+.orch-subagent {
+  padding: 8px 10px;
+  border-radius: var(--g-radius-sm, 8px);
+  background: var(--code-surface);
+  border: 1px solid var(--g-stroke);
+}
+.orch-subagent + .orch-subagent { margin-top: 8px; }
+.orch-subagent-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.orch-actions { display: flex; gap: 8px; margin-top: 10px; }
+.orch-subagent-output {
+  margin: 8px 0 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--code-bg, transparent);
+  border-radius: 6px;
+}

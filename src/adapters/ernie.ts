@@ -83,18 +83,41 @@ export class ERNIEAdapter extends BaseModelAdapter {
       }
 
       for (const msg of options.messages) {
+        if (msg.role === 'tool') {
+          messages.push({
+            role: 'user',
+            content: `工具 ${msg.toolCallId || ''} 的执行结果：\n${typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content)}`,
+          });
+          continue;
+        }
+        if (msg.role === 'assistant' && msg.toolCalls?.length) {
+          const text = typeof msg.content === 'string' ? msg.content : '';
+          messages.push({
+            role: 'assistant',
+            content: [text, ...msg.toolCalls.map((tc) => `调用 ${tc.name}(${tc.arguments})`)].filter(Boolean).join('\n'),
+          });
+          continue;
+        }
         messages.push({
-          role: msg.role,
+          role: msg.role === 'assistant' ? 'assistant' : 'user',
           content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
         });
       }
 
-      const body = {
+      const body: Record<string, unknown> = {
         messages,
         temperature: options.temperature || 0.7,
         max_output_tokens: options.maxTokens || 4096,
         stream: true,
       };
+
+      if (options.tools && options.tools.length > 0) {
+        body.functions = options.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        }));
+      }
 
       const response = await this.fetchStream(url, body, options.signal);
 
@@ -114,6 +137,19 @@ export class ERNIEAdapter extends BaseModelAdapter {
 
           if (parsed.result) {
             yield { type: 'text-delta', textDelta: parsed.result };
+          }
+
+          if (parsed.function_call?.name) {
+            yield {
+              type: 'tool-call',
+              toolCall: {
+                id: `ernie-${parsed.function_call.name}`,
+                name: parsed.function_call.name,
+                arguments: typeof parsed.function_call.arguments === 'string'
+                  ? parsed.function_call.arguments
+                  : JSON.stringify(parsed.function_call.arguments || {}),
+              },
+            };
           }
 
           if (parsed.is_end) {

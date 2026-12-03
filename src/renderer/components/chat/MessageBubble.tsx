@@ -34,12 +34,14 @@ interface Props {
   message: ChatMessageView;
   onCopy?: (text: string) => void;
   onRegenerate?: () => void;
-  onPermissionRespond?: (id: string, d: 'allow' | 'deny') => void;
+  onPermissionRespond?: (id: string, d: 'allow' | 'deny', always?: boolean) => void;
 }
 
 const fmtTime = (ts?: number) => {
   if (!ts) return '';
-  const d = new Date(ts);
+  // chat-store 与 chat.ipc 存的都是秒级时间戳（Math.floor(Date.now()/1000)）
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
@@ -47,12 +49,27 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onPermi
   const [copied, setCopied] = useState(false);
   const isUser = message.role === 'user';
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     const t = message.content || '';
-    navigator.clipboard?.writeText(t).then(() => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(t);
+      } else {
+        // file:// 下 navigator.clipboard 可能不存在，退回 execCommand
+        const ta = document.createElement('textarea');
+        ta.value = t;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    } catch {
+      // 复制失败不打断阅读，但也不显示"已复制"
+    }
     onCopy?.(t);
   };
 

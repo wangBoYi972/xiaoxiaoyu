@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import MessageBubble, { type ChatMessageView } from './MessageBubble';
 import type { ChatMessage } from '../../stores/chat-store';
 
@@ -7,15 +7,16 @@ interface MessageListProps {
   isStreaming: boolean;
   onCopy?: (text: string) => void;
   onRegenerate?: (msg: ChatMessage) => void;
-  onPermissionRespond?: (id: string, d: 'allow' | 'deny') => void;
+  onPermissionRespond?: (id: string, d: 'allow' | 'deny', always?: boolean) => void;
 }
 
 /**
  * 一次最多渲染的消息条数。
  * 每条消息都是一块 Markdown + 可能的工具卡片，几千条时 DOM 会把渲染层拖死；
- * 超出的历史仍在数据库里（切换会话/搜索都能看到），这里只做展示层的截断。
+ * 超出的历史仍在数据库里，点「加载更早」按需展开，避免一次性渲染几千条。
  */
 const MAX_RENDERED = 300;
+const PAGE_SIZE = 300;
 
 export function MessageList({
   messages,
@@ -24,11 +25,13 @@ export function MessageList({
   onRegenerate,
   onPermissionRespond,
 }: MessageListProps) {
+  const [visibleCount, setVisibleCount] = useState(MAX_RENDERED);
+
   if (messages.length === 0) {
     return null;
   }
 
-  const hidden = Math.max(0, messages.length - MAX_RENDERED);
+  const hidden = Math.max(0, messages.length - visibleCount);
   const visible = hidden > 0 ? messages.slice(hidden) : messages;
 
   const render = (msg: ChatMessage, index: number, isLast: boolean) => {
@@ -67,9 +70,14 @@ export function MessageList({
   return (
     <div className="chat-list">
       {hidden > 0 && (
-        <div className="chat-system">
-          已省略较早的 {hidden} 条消息（完整内容保存在本地数据库中）
-        </div>
+        <button
+          type="button"
+          className="g-chip chat-load-earlier"
+          style={{ display: 'block', margin: '8px auto' }}
+          onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+        >
+          加载更早的 {Math.min(hidden, PAGE_SIZE)} 条消息（共 {hidden} 条未显示）
+        </button>
       )}
       {visible.map((msg, i) => render(msg, i, i === visible.length - 1))}
     </div>

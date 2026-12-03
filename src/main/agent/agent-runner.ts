@@ -4,11 +4,15 @@
 // 其余适配器不支持工具时自然退化为纯对话。
 import { ModelRouter } from '../../adapters/index';
 import { mcpManager } from '../ipc/mcp.ipc';
-import type { ToolDefinition, UnifiedMessage, UnifiedStreamChunk } from '../../adapters/types';
+import type { UnifiedMessage, UnifiedStreamChunk } from '../../adapters/types';
 import { logger } from '../utils/logger';
+import { executeBuiltinTool, getBuiltinToolDefinitions } from './builtin-tools';
+import { addUsage, emptyUsage } from './usage';
+import { LanguageModelToolsService } from './language-model-tools';
 import {
-  getBuiltinToolDefinitions, isBuiltinTool, executeBuiltinTool,
-} from './builtin-tools';
+  createPlan, updatePlanStep, setTodos, addSubAgent, finishSubAgent, approvePlan, getAgentState,
+} from './agent-state';
+import { runPreHooks, runPostHooks } from './hooks';
 
 interface AgentRunOptions {
   providerId: string;
@@ -27,6 +31,12 @@ interface AgentRunOptions {
   cwd?: string;
   /** 命令执行确认（转发到渲染进程弹窗） */
   requestConfirm?: (title: string, detail: string) => Promise<boolean>;
+  /** 本轮文件改动检查点 */
+  checkpointId?: string;
+  /** 计划提交后的批准等待（Plan 模式） */
+  requestPlanApproval?: () => Promise<boolean>;
+  /** 子代理递归深度：>0 时不再注册 task 工具，避免无限派生 */
+  depth?: number;
   onChunk: (chunk: UnifiedStreamChunk) => void;
 }
 
@@ -61,7 +71,31 @@ function buildAgentSystemPrompt(cwd: string): string {
     '4. 完成任务后给出简洁的中文总结：做了什么、改了哪些文件、如何验证。',
     '5. 遵循项目已有代码风格；不擅自删除无关内容；不做超出用户请求范围的改动。',
     '6. 一次回复中可以调用多个相互独立的工具；有依赖关系的工具请分步调用。',
+    '7. 复杂任务（3 步以上或有写操作）必须先调用 plan 提交计划，等待用户批准后再动手；执行中用 todo_write 更新进度。',
+    '8. 需要并行调研多个方向时，用 task 派生只读子代理；子代理不能写文件。',
   ].join('\n');
+}
+
+const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules', '.github/copilot-instructions.md'];
+
+/** 读取项目级指令文件（Cursor / Claude Code 约定），注入系统提示词 */
+async function withProjectInstructions(systemPrompt: string | undefined, cwd: string): Promise<string | undefined> {
+  try {
+    const fs = await import('fs/promises');
+    const path = await import('path');
+    const blocks: string[] = [];
+    for (const rel of INSTRUCTION_FILES) {
+      const file = path.join(cwd, rel);
+      try {
+        const content = (await fs.readFile(file, 'utf8')).trim();
+        if (content) blocks.push(`# 项目指令（来自 ${rel}）\n${content.slice(0, 12000)}`);
+      } catch { /* 文件不存在，跳过 */ }
+    }
+    if (blocks.length === 0) return systemPrompt;
+    return [systemPrompt, ...blocks].filter(Boolean).join('\n\n');
+  } catch {
+    return systemPrompt;
+  }
 }
 
 /**
@@ -126,22 +160,180 @@ export class AgentRunner {
     let messages = [...options.messages];
     let iteration = 0;
 
-    // 工具列表：Agent 模式 = 内置工具 + MCP；普通聊天 = 仅 MCP
-    const mcpTools = mcpManager.getAllTools();
-    const mcpDefs: ToolDefinition[] = mcpTools.map(t => ({
-      name: t.name,
-      description: `[MCP:${t.serverName}] ${t.description}`,
-      parameters: t.inputSchema,
-    }));
-    const builtinDefs = agentMode ? getBuiltinToolDefinitions() : [];
-    const tools = [...builtinDefs, ...mcpDefs];
+    // 工具先注册，再按当前模型过滤。未声明 models 的工具对所有模型可见。
+    const toolService = new LanguageModelToolsService();
+    const modelInfo = { id: options.modelId, vendor: options.providerId };
+    if (agentMode) {
+      for (const def of getBuiltinToolDefinitions()) {
+        toolService.registerTool({
+          id: def.name,
+          source: 'internal',
+          modelDescription: def.description,
+          inputSchema: def.parameters,
+          invoke: (parameters) => executeBuiltinTool(def.name, parameters, {
+            cwd: options.cwd!,
+            requestConfirm: options.requestConfirm,
+            checkpointId: options.checkpointId,
+          }),
+        });
+      }
+    }
+    for (const mcpTool of mcpManager.getAllTools()) {
+      toolService.registerTool({
+        id: mcpTool.name,
+        source: 'mcp',
+        modelDescription: `[MCP:${mcpTool.serverName}] ${mcpTool.description}`,
+        inputSchema: mcpTool.inputSchema,
+        invoke: async (parameters) => {
+          // MCP 工具跑在主进程、不受内置工具的 cwd 沙箱约束：
+          // 执行前必须和内置写操作一样经过用户确认，否则 Agent 可在无感知下产生副作用。
+          if (options.requestConfirm) {
+            const detail = typeof parameters === 'object'
+              ? JSON.stringify(parameters, null, 2)
+              : String(parameters ?? '');
+            const allowed = await options.requestConfirm(
+              `调用 MCP 工具 [${mcpTool.serverName}] ${mcpTool.name}`,
+              `${detail}\n\n注意：外部 MCP 工具的改动不在本轮撤销检查点范围内。`,
+            );
+            if (!allowed) return { success: false, output: '用户拒绝了该 MCP 工具调用' };
+          }
+          try {
+            const result = await mcpManager.callTool(mcpTool.serverId, mcpTool.name, parameters);
+            // MCP 协议用 isError 标记失败；旧版无条件 success:true 会把失败喂给模型继续推理
+            const failed = !!result && typeof result === 'object'
+              && ((result as any).isError === true || !!(result as any).error);
+            return {
+              success: !failed,
+              output: typeof result === 'string' ? result : JSON.stringify(result, null, 2),
+            };
+          } catch (error: any) {
+            return { success: false, output: `MCP 工具调用失败：${error?.message || String(error)}` };
+          }
+        },
+      });
+    }
+    // Plan 模式：plan 工具提交计划并等待用户批准；批准前拦截所有写操作。
+    if (agentMode && (options.depth || 0) === 0) {
+      toolService.registerTool({
+        id: 'plan',
+        source: 'internal',
+        modelDescription: '【复杂任务必须先调用】提交分步执行计划并等待用户批准。用户批准后才允许写文件/执行命令。参数 goal 为目标，steps 为步骤数组（每项含 title、可选 detail）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            goal: { type: 'string', description: '一句话目标' },
+            steps: {
+              type: 'array',
+              description: '执行步骤，3-8 步为宜',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  detail: { type: 'string' },
+                },
+                required: ['title'],
+              },
+            },
+          },
+          required: ['goal', 'steps'],
+        },
+        invoke: async (parameters) => {
+          const goal = String(parameters.goal || '').trim();
+          const rawSteps = Array.isArray(parameters.steps) ? parameters.steps : [];
+          const steps = rawSteps
+            .map((s: any) => ({ title: String(s?.title || '').trim(), detail: s?.detail ? String(s.detail) : undefined }))
+            .filter((s: any) => s.title);
+          if (!goal || steps.length === 0) return { success: false, output: '计划缺少 goal 或 steps' };
+          createPlan(goal, steps);
+          const approved = options.requestPlanApproval
+            ? await options.requestPlanApproval()
+            : true;
+          approvePlan(approved);
+          return {
+            success: approved,
+            output: approved
+              ? '用户已批准计划。按步骤执行，并在开始/完成每步时调用 todo_write 更新进度。'
+              : '用户拒绝了计划。请询问用户希望如何调整，然后重新提交 plan。',
+          };
+        },
+      });
+
+      toolService.registerTool({
+        id: 'todo_write',
+        source: 'internal',
+        modelDescription: '更新任务清单。在开始处理任务、完成一步、发现新任务时调用，让用户实时看到进度。参数 todos 为完整列表（会整体替换）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            todos: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  content: { type: 'string', description: '任务描述' },
+                  status: { type: 'string', enum: ['pending', 'in_progress', 'completed'], description: '状态' },
+                },
+                required: ['content'],
+              },
+            },
+          },
+          required: ['todos'],
+        },
+        invoke: async (parameters) => {
+          const raw = Array.isArray(parameters.todos) ? parameters.todos : [];
+          const todos = raw.map((t: any) => ({
+            content: String(t?.content || '').trim(),
+            status: ['pending', 'in_progress', 'completed'].includes(t?.status) ? t.status : 'pending',
+          })).filter((t: any) => t.content);
+          setTodos(todos);
+          // 同步计划步骤状态：按 todo 顺序对齐 plan.steps
+          todos.forEach((t: any, i: number) => {
+            if (t.status === 'in_progress') updatePlanStep(i, 'running');
+            else if (t.status === 'completed') updatePlanStep(i, 'done');
+          });
+          return { success: true, output: `已更新 ${todos.length} 项任务` };
+        },
+      });
+
+      toolService.registerTool({
+        id: 'task',
+        source: 'internal',
+        modelDescription: '派生子代理并行处理一个独立的只读调研任务（例如搜索代码、分析文件）。子代理不能写文件或执行命令，结果会返回给你。适合并行查多个方向。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            description: { type: 'string', description: '交给子代理的任务描述，要具体' },
+          },
+          required: ['description'],
+        },
+        invoke: async (parameters) => {
+          const description = String(parameters.description || '').trim();
+          if (!description) return { success: false, output: '缺少 description' };
+          const task = addSubAgent(description);
+          try {
+            const output = await this.runSubAgent(description, options);
+            finishSubAgent(task.id, 'success', output);
+            return { success: true, output };
+          } catch (error: any) {
+            const msg = `子代理失败: ${error?.message || String(error)}`;
+            finishSubAgent(task.id, 'error', msg);
+            return { success: false, output: msg };
+          }
+        },
+      });
+    }
+
+    const tools = toolService.toDefinitions(modelInfo);
+
+    let totalUsage = emptyUsage();
 
     let systemPrompt = agentMode && options.cwd
       ? [options.systemPrompt, buildAgentSystemPrompt(options.cwd)].filter(Boolean).join('\n\n')
       : options.systemPrompt;
 
-    // RAG：发送前用最后一条用户消息做语义检索，把相关代码片段注入上下文
+    // 项目指令文件 + RAG 语义检索
     if (agentMode && options.cwd) {
+      systemPrompt = await withProjectInstructions(systemPrompt, options.cwd);
       systemPrompt = await withRagContext(systemPrompt, options.cwd, messages);
     }
 
@@ -168,13 +360,17 @@ export class AgentRunner {
       });
 
       for await (const chunk of stream) {
-        if (options.signal?.aborted) return;
+        if (options.signal?.aborted) {
+          yield { type: 'done', doneReason: 'error', usage: totalUsage };
+          return;
+        }
 
         // ⚠️ 适配器每轮模型回复结束都会发 done。
         //    绝不能把它透传给外层——chat.ipc / 渲染层收到 done 就会收尾，
         //    后面的工具执行与后续迭代全部被截断（2026-09-19 线上踩过）。
         if (chunk.type === 'done') {
-          doneChunk = chunk;
+          totalUsage = addUsage(totalUsage, chunk.usage);
+          doneChunk = { ...chunk, usage: totalUsage };
           break;
         }
 
@@ -209,37 +405,46 @@ export class AgentRunner {
       messages = [...messages, assistantMsg];
 
       for (const tc of toolCalls) {
-        if (options.signal?.aborted) return;
+        if (options.signal?.aborted) {
+          yield { type: 'done', doneReason: 'error', usage: totalUsage };
+          return;
+        }
 
+        let args: Record<string, unknown> = {};
+        try { args = JSON.parse(tc.arguments || '{}'); } catch { /* 参数不合法时保持空对象 */ }
+        logger.info(`Agent iteration ${iteration}: 执行工具 ${tc.name}`);
         let success = false;
         let output = '';
 
-        if (agentMode && isBuiltinTool(tc.name)) {
-          let args: Record<string, any> = {};
-          try { args = JSON.parse(tc.arguments || '{}'); } catch { /* 参数不合法时保持空对象 */ }
-          logger.info(`Agent iteration ${iteration}: 执行内置工具 ${tc.name}`);
-          const result = await executeBuiltinTool(tc.name, args, {
-            cwd: options.cwd!,
-            requestConfirm: options.requestConfirm,
-          });
-          success = result.success;
-          output = result.output;
-        } else {
-          const tool = mcpTools.find(t => t.name === tc.name);
-          if (!tool) {
-            output = `工具 "${tc.name}" 不存在`;
-          } else {
-            try {
-              const args = JSON.parse(tc.arguments || '{}');
-              logger.info(`Agent iteration ${iteration}: 执行 MCP 工具 ${tc.name}`);
-              const result = await mcpManager.callTool(tool.serverId, tc.name, args);
-              success = true;
-              output = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
-            } catch (error) {
-              logger.error(`MCP 工具执行失败: ${tc.name}`, error as Error);
-              output = `工具 "${tc.name}" 执行失败: ${(error as Error).message}`;
-            }
+        // Plan 模式闸门：计划未获批准时，写操作/命令/子代理一律拦截。
+        // plan / todo_write 自身不受限，否则用户永远无法重新提交计划。
+        const planGateTools = new Set(['write_file', 'edit_file', 'run_command', 'task']);
+        if ((options.depth || 0) === 0 && agentMode && planGateTools.has(tc.name)) {
+          const plan = getAgentState().plan;
+          if (plan && !plan.approved) {
+            output = '计划尚未获得用户批准，写操作已被拦截。请先调用 plan 提交计划并等待用户批准。';
+            yield { type: 'tool-result', toolResult: { id: tc.id, name: tc.name, success: false, output } };
+            messages = [...messages, { role: 'tool' as const, toolCallId: tc.id, content: `[已拦截] ${output}` }];
+            continue;
           }
+        }
+
+        try {
+          // PreToolUse：钩子非零退出 → 拦截工具
+          const pre = await runPreHooks(tc.name, args, options.cwd || '');
+          if (pre.blocked) {
+            success = false;
+            output = pre.reason;
+          } else {
+            const result = await toolService.invokeTool(tc.name, args, modelInfo);
+            success = result.success;
+            output = result.output;
+            // PostToolUse：失败不影响主流程
+            await runPostHooks(tc.name, args, result, options.cwd || '');
+          }
+        } catch (error) {
+          logger.error(`工具执行失败: ${tc.name}`, error as Error);
+          output = `工具 "${tc.name}" 执行失败: ${(error as Error).message}`;
         }
 
         output = output.length > MAX_TOOL_OUTPUT
@@ -262,5 +467,69 @@ export class AgentRunner {
 
     logger.warn(`Agent 达到最大迭代次数 ${MAX_ITERATIONS}，强制终止`);
     yield { type: 'error', error: { message: 'Agent 循环超过最大迭代次数', code: 'MAX_ITERATIONS' } };
+  }
+
+  /**
+   * 子代理：独立跑一轮只读 Agent，复用同一模型与 provider 配置。
+   * 只注册只读工具（list_dir/read_file/search_files/search_codebase），无 MCP、无写操作。
+   */
+  private async runSubAgent(description: string, parent: AgentRunOptions): Promise<string> {
+    const sub = new LanguageModelToolsService();
+    for (const def of getBuiltinToolDefinitions()) {
+      if (!['list_dir', 'read_file', 'search_files', 'search_codebase'].includes(def.name)) continue;
+      sub.registerTool({
+        id: def.name,
+        source: 'internal',
+        modelDescription: def.description,
+        inputSchema: def.parameters,
+        invoke: (parameters) => executeBuiltinTool(def.name, parameters, {
+          cwd: parent.cwd!,
+          requestConfirm: undefined,
+          checkpointId: undefined,
+        }),
+      });
+    }
+    const messages: UnifiedMessage[] = [
+      { role: 'user', content: description },
+    ];
+    const chunks: string[] = [];
+    let done = false;
+    for (let i = 0; i < 6 && !done; i++) {
+      const stream = this.modelRouter.chat({
+        providerId: parent.providerId,
+        modelId: parent.modelId,
+        apiKey: parent.apiKey,
+        baseUrl: parent.baseUrl,
+        extraHeaders: parent.extraHeaders,
+        messages,
+        systemPrompt: '你是一个只读的子代理，负责调研任务。只输出调研结论，不要声称已修改任何文件。',
+        temperature: parent.temperature,
+        maxTokens: parent.maxTokens,
+        signal: parent.signal,
+        tools: sub.toDefinitions({ id: parent.modelId, vendor: parent.providerId }),
+      });
+      const calls: Array<{ id: string; name: string; arguments: string }> = [];
+      for await (const chunk of stream) {
+        if (parent.signal?.aborted) throw new Error('用户中断了子代理');
+        if (chunk.type === 'done') { done = true; break; }
+        if (chunk.type === 'error') throw new Error(chunk.error?.message || '子代理模型错误');
+        if (chunk.textDelta) chunks.push(chunk.textDelta);
+        if (chunk.type === 'tool-call' && chunk.toolCall) calls.push(chunk.toolCall);
+      }
+      if (calls.length === 0) break;
+      messages.push({ role: 'assistant', content: chunks.join(''), toolCalls: calls });
+      for (const tc of calls) {
+        let args: Record<string, unknown> = {};
+        try { args = JSON.parse(tc.arguments || '{}'); } catch {}
+        const result = await sub.invokeTool(tc.name, args, { id: parent.modelId, vendor: parent.providerId });
+        messages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          content: result.success ? result.output.slice(0, MAX_TOOL_OUTPUT) : `[失败] ${result.output}`,
+        });
+      }
+      done = false; // 继续下一轮让模型总结
+    }
+    return chunks.join('').slice(0, MAX_TOOL_OUTPUT) || '（子代理未返回内容）';
   }
 }

@@ -50,6 +50,12 @@ interface ChatStore {
   clearMessages: () => void;
   loadMessages: (messages: ChatMessage[]) => void;
   setError: (error: string) => void;
+  /** 递增后由输入区重新发送最后一条用户消息 */
+  regenerateTick: number;
+  requestRegenerate: () => void;
+  regenerateBackup: ChatMessage[] | null;
+  stashRegenerate: (messages: ChatMessage[]) => void;
+  clearRegenerateBackup: () => ChatMessage[] | null;
 
   /* ---------- Agent 模式写入接口 ---------- */
   /** 追加一个内容片段（文本 / 思考 / 工具引用），保持交错顺序 */
@@ -66,6 +72,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   streamingContent: '',
   streamingThinking: '',
   conversationId: null,
+  regenerateTick: 0,
+  regenerateBackup: null,
 
   setConversationId: (id) => set({ conversationId: id }),
 
@@ -111,6 +119,14 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
   loadMessages: (messages) =>
     set({ messages, streamingContent: '', streamingThinking: '' }),
+
+  requestRegenerate: () => set((state) => ({ regenerateTick: state.regenerateTick + 1 })),
+  stashRegenerate: (messages) => set({ regenerateBackup: messages }),
+  clearRegenerateBackup: () => {
+    const backup = get().regenerateBackup;
+    set({ regenerateBackup: null });
+    return backup;
+  },
 
   setError: (error) =>
     set((state) => {

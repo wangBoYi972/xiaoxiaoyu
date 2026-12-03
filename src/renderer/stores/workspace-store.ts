@@ -147,7 +147,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
 
     // 记住本次项目（启动时恢复用）；所有打开目录的入口都汇聚到这里，保证一致
-    try { window.localStorage.setItem('codex_active_project', workspace.name); } catch {}
+    try { window.localStorage.setItem('codex_active_project', workspace.path); } catch {}
   },
   setLoadingWorkspace: (loading) => set({ isLoadingWorkspace: loading }),
   updateFileTree: (fileTree) => {

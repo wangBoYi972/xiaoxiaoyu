@@ -25,6 +25,7 @@ export interface ElectronAPI {
     temperature?: number;
     maxTokens?: number;
     conversationId?: string;
+    skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件 / 执行命令 / 搜索） */
     agentMode?: boolean;
     /** Agent 工作区根目录（沙箱边界） */
@@ -55,7 +56,17 @@ export interface ElectronAPI {
 
   // ========== Agent ==========
   onAgentConfirmRequest: (callback: (req: { id: string; title: string; detail: string }) => void) => () => void;
-  respondAgentConfirm: (id: string, allowed: boolean) => void;
+  respondAgentConfirm: (id: string, allowed: boolean, always?: boolean) => void;
+  listPermissionGrants: () => Promise<import('../../shared/agent-types').PermissionGrant[]>;
+  revokePermissionGrant: (key: string) => Promise<boolean>;
+  listAgentHooks: () => Promise<import('../../shared/agent-types').HookConfig[]>;
+  saveAgentHooks: (hooks: import('../../shared/agent-types').HookConfig[]) => Promise<boolean>;
+
+  /** 监听 Plan / Todo / 子代理状态广播 */
+  onAgentState: (callback: (state: import('../../shared/agent-types').AgentPlan | any) => void) => () => void;
+  getAgentState: () => Promise<import('../main/agent/agent-state').AgentStateSnapshot>;
+  /** 批准或拒绝当前计划 */
+  respondAgentPlan: (approved: boolean) => void;
 
   // ========== Workspace ==========
   workspace: {
@@ -97,6 +108,7 @@ export interface ElectronAPI {
   renameConversation: (id: string, title: string) => Promise<void>;
 
   listMessages: (conversationId: string) => Promise<Message[]>;
+  deleteMessage: (id: string) => Promise<{ success: boolean }>;
 
   getSetting: (key: string) => Promise<string | null>;
   setSetting: (key: string, value: string) => Promise<void>;
@@ -119,6 +131,10 @@ export interface ElectronAPI {
   maximizeWindow: () => void;
   closeWindow: () => void;
   isMaximized: () => Promise<boolean>;
+  openAgentWindow: (workspacePath?: string) => Promise<boolean>;
+  openIdeWindow: (workspacePath?: string) => Promise<boolean>;
+  onIdeWorkspace: (callback: (workspacePath: string) => void) => () => void;
+  onAgentWorkspace: (callback: (workspacePath: string) => void) => () => void;
 
   onNewChat: (callback: () => void) => () => void;
   onOpenSettings: (callback: () => void) => () => void;
@@ -161,6 +177,28 @@ export interface ElectronAPI {
   offOllamaStatus: (handler: unknown) => void;
   onOllamaProgress: (cb: (p: unknown) => void) => unknown;
   offOllamaProgress: (handler: unknown) => void;
+
+  getUsageSummary: () => Promise<{
+    today: { inputTokens: number; outputTokens: number };
+    week: { inputTokens: number; outputTokens: number };
+    all: { inputTokens: number; outputTokens: number };
+    byModel: Array<{ providerId: string; modelId: string; calls: number; inputTokens: number; outputTokens: number }>;
+    recent: Array<{ providerId: string; modelId: string; inputTokens: number; outputTokens: number; createdAt: number; interrupted: boolean }>;
+    byConversation: Array<{ conversationId: string; calls: number; inputTokens: number; outputTokens: number }>;
+  }>;
+  undoCheckpoint: (id: string) => Promise<{ success: boolean; error?: string; restored?: string[] }>;
+  latestCheckpoint: (cwd: string) => Promise<{ id: string; files: string[] } | null>;
+  onAgentCheckpoint: (callback: (payload: { id: string; files?: string[] }) => void) => () => void;
+  onAgentAutoCommit: (callback: (payload: { hash: string; message: string; files: number }) => void) => () => void;
+  searchMentions: (cwd: string, query: string) => Promise<{ success: boolean; error?: string; hits: Array<{ kind: 'file' | 'symbol'; path: string; line?: number; label: string }> }>;
+  git: {
+    status: (cwd: string) => Promise<{ success: boolean; error?: string; files: Array<{ path: string; status: string }> }>;
+    diff: (cwd: string, filePath?: string) => Promise<{ success: boolean; staged: string; unstaged: string }>;
+    stage: (cwd: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
+    unstage: (cwd: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
+    discard: (cwd: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
+    commit: (cwd: string, message: string) => Promise<{ success: boolean; error?: string; output?: string }>;
+  };
 }
 
 export interface AuthUser {
@@ -209,6 +247,9 @@ export interface Message {
   content: string;
   tokenCount?: number;
   files?: string;
+  /** Agent 结构化轨迹（JSON 字符串），老消息可能为空 */
+  segmentsJson?: string;
+  toolCallsJson?: string;
   createdAt: number;
 }
 

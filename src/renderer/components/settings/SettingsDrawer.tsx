@@ -9,7 +9,11 @@ import {
   BgColorsOutlined,
   DatabaseOutlined,
   CloseOutlined,
+  LineChartOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
+import { UsageSettings } from './UsageSettings';
+import { HooksSettings } from './HooksSettings';
 import { RagSettings } from './RagSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
@@ -109,6 +113,8 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         </button>
       }
       open={open}
+      zIndex={2000}
+      getContainer={() => document.body}
       styles={{
         body: { padding: 0 },
       }}
@@ -175,6 +181,24 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
               </span>
             ),
             children: tabContent(<McpSettings />),
+          },
+          {
+            key: 'hooks',
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <SafetyCertificateOutlined /> Agent
+              </span>
+            ),
+            children: tabContent(<HooksSettings />),
+          },
+          {
+            key: 'usage',
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <LineChartOutlined /> 用量
+              </span>
+            ),
+            children: tabContent(<UsageSettings />),
           },
           {
             key: 'about',

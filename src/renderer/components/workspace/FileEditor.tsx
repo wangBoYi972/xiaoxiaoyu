@@ -22,6 +22,7 @@ import {
   unregisterModel,
   getSavedAltVersionId,
   setSavedAltVersionId,
+  setSelectionReader,
 } from '../../editor/editor-registry';
 
 /**
@@ -182,6 +183,13 @@ const FileEditor: React.FC<FileEditorProps> = ({ tabId, filePath, initialContent
           suggestOnTriggerCharacters: true,
         });
         editorRef.current = editor;
+        setSelectionReader(() => {
+          const selection = editor.getSelection();
+          const model = editor.getModel();
+          if (!selection || selection.isEmpty() || !model) return null;
+          const text = model.getValueInRange(selection);
+          return text.trim() ? { path: filePath, text } : null;
+        });
 
         // Ctrl/Cmd+S 保存
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -216,6 +224,7 @@ const FileEditor: React.FC<FileEditorProps> = ({ tabId, filePath, initialContent
       // 注意：不销毁 model（切标签要保留撤销历史），只销毁 editor 实例。
       // model 的销毁交给「关标签页」时调用的 disposeModelFor()。
       contentSub?.dispose();
+      setSelectionReader(null);
       editorRef.current?.dispose();
       editorRef.current = null;
       unregisterModel(filePath);

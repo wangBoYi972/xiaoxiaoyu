@@ -12,6 +12,7 @@ import { registerWorkspaceHandlers } from './workspace.ipc';
 import { registerRunnerHandlers } from './runner.ipc';
 import { registerTerminalHandlers } from './terminal.ipc';
 import { registerRagHandlers } from './rag.ipc';
+import { registerGitHandlers } from './git.ipc';
 
 export function registerIpcHandlers(): void {
   registerAuthHandlers();
@@ -27,4 +28,5 @@ export function registerIpcHandlers(): void {
   registerRunnerHandlers();
   registerTerminalHandlers();
   registerRagHandlers();
+  registerGitHandlers();
 }

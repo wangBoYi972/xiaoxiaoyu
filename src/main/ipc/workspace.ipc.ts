@@ -3,7 +3,9 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger';
-import { approveWorkspace, revokeWorkspace } from './file.ipc';
+import { approveWorkspace, revokeWorkspace, isWorkspaceApproved } from './file.ipc';
+import { gitStatus, type GitMark } from '../agent/git-status';
+import { searchMentions } from '../agent/mentions';
 
 // 文件监听用 Node 原生 fs.watch（逐目录监听）。Windows 的 recursive 模式会丢失
 // 部分删除事件，所以不依赖它；每次目录结构变化后会补扫新增目录的监听器。
@@ -13,6 +15,7 @@ interface FileNode {
   path: string;
   type: 'file' | 'directory';
   children?: FileNode[];
+  gitStatus?: GitMark | null;
 }
 
 interface WorkspaceWatcher {
@@ -46,7 +49,7 @@ export function registerWorkspaceHandlers(): void {
       approveWorkspace(workspacePath);
 
       // 获取文件树
-      const fileTree = await getFileTree(workspacePath);
+      const fileTree = await decorateTree(workspacePath, await getFileTree(workspacePath));
 
       // 启动文件监听
       await startWatcher(workspacePath, event.sender);
@@ -86,9 +89,15 @@ export function registerWorkspaceHandlers(): void {
   });
 
   // 获取文件树
-  ipcMain.handle('workspace:get-tree', async (_event, workspacePath: string) => {
+  ipcMain.handle('workspace:get-tree', async (event, workspacePath: string) => {
     try {
-      const fileTree = await getFileTree(workspacePath);
+      const resolved = path.resolve(workspacePath);
+      const stat = await fs.stat(resolved);
+      if (!stat.isDirectory()) return { success: false, error: '不是文件夹' };
+      // 从上次路径或 Agent 窗口恢复时没有走过「打开文件夹」对话框，这里补上授权和监听。
+      approveWorkspace(resolved);
+      if (event.sender && !watchers.has(resolved)) await startWatcher(resolved, event.sender);
+      const fileTree = await decorateTree(resolved, await getFileTree(resolved));
       return { success: true, fileTree };
     } catch (error: any) {
       logger.error('获取文件树失败:', error);
@@ -100,17 +109,25 @@ export function registerWorkspaceHandlers(): void {
   ipcMain.handle('workspace:expand-dir', async (_event, dirPath: string) => {
     try {
       const children = await getDirectoryChildren(dirPath);
-      return { success: true, children };
+      const root = [...watchers.keys()].find((workspace) => dirPath === workspace || dirPath.startsWith(workspace + path.sep));
+      return { success: true, children: root ? await decorateTree(root, children) : children };
     } catch (error: any) {
       logger.error('展开目录失败:', error);
       return { success: false, error: error.message };
     }
   });
 
+  ipcMain.handle('code:mentions', async (_event, cwd: string, query: string) => {
+    const resolved = path.resolve(String(cwd || ''));
+    if (!isWorkspaceApproved(resolved)) return { success: false, error: '请先打开项目目录', hits: [] };
+    const hits = await searchMentions(resolved, String(query || ''));
+    return { success: true, hits };
+  });
+
   // 刷新文件树
   ipcMain.handle('workspace:refresh', async (_event, workspacePath: string) => {
     try {
-      const fileTree = await getFileTree(workspacePath);
+      const fileTree = await decorateTree(workspacePath, await getFileTree(workspacePath));
       return { success: true, fileTree };
     } catch (error: any) {
       logger.error('刷新文件树失败:', error);
@@ -123,6 +140,20 @@ export function registerWorkspaceHandlers(): void {
 // 深度 / 数量双上限，防止超大目录（如误开整个盘符）卡死主进程。
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 6000;
+
+async function decorateTree(root: string, nodes: FileNode[]): Promise<FileNode[]> {
+  const marks = await gitStatus(root);
+  if (marks.size === 0) return nodes;
+  const visit = (list: FileNode[]) => {
+    for (const node of list) {
+      const rel = path.relative(root, node.path).replace(/\\/g, '/');
+      node.gitStatus = marks.get(rel) || null;
+      if (node.children) visit(node.children);
+    }
+  };
+  visit(nodes);
+  return nodes;
+}
 
 async function getFileTree(rootPath: string): Promise<FileNode[]> {
   const counter = { total: 0 };
@@ -217,6 +248,7 @@ async function getDirectoryChildren(dirPath: string): Promise<FileNode[]> {
 
 // 启动文件监听
 async function startWatcher(workspacePath: string, sender: Electron.WebContents): Promise<void> {
+  if (!sender || sender.isDestroyed()) return;
   const state: WorkspaceWatcher = { directories: new Map() };
   watchers.set(workspacePath, state);
 

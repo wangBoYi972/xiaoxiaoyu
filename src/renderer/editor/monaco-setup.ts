@@ -46,43 +46,10 @@ let bootPromise: Promise<typeof MonacoNS> | null = null;
 /* ---------------------------------------------------------------- Worker */
 
 async function installWorkers() {
-  // 注意路径：monaco-editor 0.5x 的 package.json `exports` 是
-  //   "./*"     -> "./esm/vs/*.js"
-  // 所以子路径**不能**再带 `esm/vs/` 前缀。
-  // 官方 README 里那句 `monaco-editor/esm/vs/editor/editor.worker?worker`
-  // 对新版本已经失效（会被解析成 esm/vs/esm/vs/... 而报 resolve 失败），
-  // 必须写成下面这种形式。
-  const [EditorWorker, JsonWorker, CssWorker, HtmlWorker, TsWorker] = (
-    await Promise.all([
-      import('monaco-editor/editor/editor.worker?worker'),
-      import('monaco-editor/language/json/json.worker?worker'),
-      import('monaco-editor/language/css/css.worker?worker'),
-      import('monaco-editor/language/html/html.worker?worker'),
-      import('monaco-editor/language/typescript/ts.worker?worker'),
-    ])
-  ).map((m) => m.default);
-
-  (self as any).MonacoEnvironment = {
-    getWorker(_workerId: string, label: string): Worker {
-      switch (label) {
-        case 'json':
-          return new JsonWorker();
-        case 'css':
-        case 'scss':
-        case 'less':
-          return new CssWorker();
-        case 'html':
-        case 'handlebars':
-        case 'razor':
-          return new HtmlWorker();
-        case 'typescript':
-        case 'javascript':
-          return new TsWorker();
-        default:
-          return new EditorWorker();
-      }
-    },
-  };
+  // 不把 monaco 的 ts.worker 打进安装包。那份 TypeScript 服务在 esbuild 里会把进程打崩
+  // （内存提交不够时直接 0xC0000005），安装包就出不来。
+  // Monaco 捕获 getWorker 的异常后会在主线程跑语言服务，高亮和补全仍然可用。
+  installNoWorkerFallback();
 }
 
 function installNoWorkerFallback() {
@@ -263,7 +230,7 @@ function configureLanguageServices(monaco: typeof MonacoNS) {
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.NodeJs,
     noEmit: true,
-    target: ts.ScriptTarget.ES2022,
+    target: ts.ScriptTarget.ES2020,
   };
   const diagnosticsOptions = {
     noSemanticValidation: false,

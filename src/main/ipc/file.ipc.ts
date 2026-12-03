@@ -33,7 +33,8 @@ function isPathSafe(filePath: string): boolean {
 function isInWorkspace(filePath: string): boolean {
   const resolved = path.resolve(filePath);
   for (const workspace of approvedWorkspaces) {
-    if (resolved.startsWith(workspace)) return true;
+    const rel = path.relative(workspace, resolved);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return true;
   }
   return false;
 }

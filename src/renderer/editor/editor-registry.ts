@@ -54,3 +54,18 @@ export function getSavedAltVersionId(path: string): number | undefined {
 export function setSavedAltVersionId(path: string, id: number) {
   savedAltVersionId.set(path, id);
 }
+
+type SelectionReader = () => { path: string; text: string } | null;
+let selectionReader: SelectionReader | null = null;
+
+export function setSelectionReader(reader: SelectionReader | null) {
+  selectionReader = reader;
+}
+
+export function readEditorSelection(): { path: string; text: string } | null {
+  try {
+    return selectionReader?.() ?? null;
+  } catch {
+    return null;
+  }
+}

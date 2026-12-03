@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     temperature?: number;
     maxTokens?: number;
     conversationId?: string;
+    /** 重新生成时用户消息已在库里，不要再插一条 */
+    skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件/执行命令/搜索），需配合 workspacePath */
     agentMode?: boolean;
     /** Agent 工作区根目录（沙箱边界） */
@@ -50,13 +52,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Agent：run_command 执行前用户确认（主进程发起 → 渲染层弹窗 → 回传结果）
-  onAgentConfirmRequest: (callback: (req: { id: string; title: string; detail: string }) => void) => {
+  onAgentConfirmRequest: (callback: (req: any) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
     ipcRenderer.on('agent:confirm-request', handler);
     return () => ipcRenderer.removeListener('agent:confirm-request', handler);
   },
-  respondAgentConfirm: (id: string, allowed: boolean) =>
-    ipcRenderer.send('agent:confirm-response', { id, allowed }),
+  respondAgentConfirm: (id: string, allowed: boolean, always?: boolean) =>
+    ipcRenderer.send('agent:confirm-response', { id, allowed, always }),
+  listPermissionGrants: () => ipcRenderer.invoke('agent:grants-list'),
+  revokePermissionGrant: (key: string) => ipcRenderer.invoke('agent:grants-revoke', key),
+  listAgentHooks: () => ipcRenderer.invoke('agent:hooks-list'),
+  saveAgentHooks: (hooks: any[]) => ipcRenderer.invoke('agent:hooks-save', hooks),
+
+  // Agent 编排状态（Plan / Todo / 子代理）
+  onAgentState: (callback: (state: any) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+    ipcRenderer.on('agent:state', handler);
+    return () => ipcRenderer.removeListener('agent:state', handler);
+  },
+  getAgentState: () => ipcRenderer.invoke('agent:state-get'),
+  respondAgentPlan: (approved: boolean) => ipcRenderer.send('agent:plan-response', { approved }),
+
+  // Git 自动提交结果通知（主进程在 Agent 跑完自动 commit 后广播）
+  onAgentAutoCommit: (callback: (payload: { hash: string; message: string; files: number }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+    ipcRenderer.on('agent:auto-commit', handler);
+    return () => ipcRenderer.removeListener('agent:auto-commit', handler);
+  },
 
   // 项目启动器（真启动：主进程 spawn，继承完整系统环境 JDK/PATH/JAVA_HOME）
   runner: {
@@ -105,13 +127,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 对话管理
   listConversations: (userId?: number | string) => ipcRenderer.invoke('conv:list', userId),
   getConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:get', id, userId),
-  createConversation: (data: { title?: string; modelId: string; providerId: string; userId?: number | string }) =>
+  createConversation: (data: { title?: string; modelId: string; providerId: string; userId?: number | string; workspacePath?: string }) =>
     ipcRenderer.invoke('conv:create', data),
   deleteConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:delete', id, userId),
   renameConversation: (id: string, title: string, userId?: number | string) => ipcRenderer.invoke('conv:rename', id, title, userId),
 
   // 消息管理
   listMessages: (conversationId: string) => ipcRenderer.invoke('msg:list', conversationId),
+  deleteMessage: (id: string) => ipcRenderer.invoke('msg:delete', id),
 
   // 设置
   getSetting: (key: string) => ipcRenderer.invoke('settings:get', key),
@@ -159,6 +182,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  openAgentWindow: (workspacePath?: string) => ipcRenderer.invoke('window:open-agent', workspacePath),
+  openIdeWindow: (workspacePath?: string) => ipcRenderer.invoke('window:open-ide', workspacePath),
+  onIdeWorkspace: (callback: (workspacePath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, workspacePath: string) => callback(workspacePath);
+    ipcRenderer.on('ide-window:workspace', handler);
+    return () => ipcRenderer.removeListener('ide-window:workspace', handler);
+  },
+  onAgentWorkspace: (callback: (workspacePath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, workspacePath: string) => callback(workspacePath);
+    ipcRenderer.on('agent-window:workspace', handler);
+    return () => ipcRenderer.removeListener('agent-window:workspace', handler);
+  },
 
   // 应用事件监听
   onNewChat: (callback: () => void) => {
@@ -253,4 +288,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return handler;
   },
   offOllamaProgress: (handler: any) => ipcRenderer.removeListener('ollama:progress', handler),
+
+  getUsageSummary: () => ipcRenderer.invoke('usage:summary'),
+  undoCheckpoint: (id: string) => ipcRenderer.invoke('agent:undo-checkpoint', id),
+  latestCheckpoint: (cwd: string) => ipcRenderer.invoke('agent:latest-checkpoint', cwd),
+  searchMentions: (cwd: string, query: string) => ipcRenderer.invoke('code:mentions', cwd, query),
+  onAgentCheckpoint: (callback: (payload: { id: string; files?: string[] }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { id: string; files?: string[] }) => callback(payload);
+    ipcRenderer.on('agent:checkpoint', handler);
+    return () => ipcRenderer.removeListener('agent:checkpoint', handler);
+  },
+  git: {
+    status: (cwd: string) => ipcRenderer.invoke('git:status', cwd),
+    diff: (cwd: string, filePath?: string) => ipcRenderer.invoke('git:diff', cwd, filePath),
+    stage: (cwd: string, filePath: string) => ipcRenderer.invoke('git:stage', cwd, filePath),
+    unstage: (cwd: string, filePath: string) => ipcRenderer.invoke('git:unstage', cwd, filePath),
+    discard: (cwd: string, filePath: string) => ipcRenderer.invoke('git:discard', cwd, filePath),
+    commit: (cwd: string, message: string) => ipcRenderer.invoke('git:commit', cwd, message),
+  },
 });

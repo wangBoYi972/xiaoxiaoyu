@@ -69,12 +69,14 @@ if (!gotTheLock) {
     } catch {}
 
     await initDatabase();
+    const { bindCheckpointStore } = await import('./store/checkpoint-store');
+    bindCheckpointStore();
     registerAppProtocolHandler();
     registerIpcHandlers();
     registerUpdateIpc();
 
     const mainWindow = createMainWindow();
-    setupTray(mainWindow);
+    setupTray();
 
     // 后台自动初始化 Ollama（不阻塞启动）
     initializeOllamaInBackground({
