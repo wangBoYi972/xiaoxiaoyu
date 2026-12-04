@@ -26,6 +26,7 @@ import { EditorPage } from './EditorPage';
 import { closeWorkspaceFolder, openWorkspaceFolder } from './open-workspace';
 import { QuickOpen, type QuickCommand } from './QuickOpen';
 import './workbench.css';
+import '../workbench.css';
 
 const TerminalView = React.lazy(() => import('../components/workspace/TerminalView'));
 const BrowserView = React.lazy(() => import('../components/workspace/BrowserView'));

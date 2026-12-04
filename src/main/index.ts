@@ -1,3 +1,4 @@
+import './utils/win-hide';
 import { app, BrowserWindow, globalShortcut } from 'electron';
 import { createMainWindow, getMainWindow } from './window/main-window';
 import { registerIpcHandlers } from './ipc/index';

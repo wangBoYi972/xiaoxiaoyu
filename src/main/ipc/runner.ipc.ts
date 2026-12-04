@@ -390,8 +390,15 @@ function probeCommand(cmd: string, args: string[], timeoutMs = 6000): Promise<{ 
       resolve({ ok, version: firstLine });
     };
     try {
-      // Windows 上 npm/java 等是 .cmd/.exe，必须带 shell 才找得到
-      const proc = spawn(cmd, args, { shell: process.platform === 'win32', windowsHide: true });
+      // 不用 shell:true：Electron 里它会盖掉 windowsHide，启动探测时弹出一串控制台。
+      // cmd.exe /c 仍能解析 npm.cmd / java.cmd。
+      const proc = process.platform === 'win32'
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [cmd, ...args].join(' ')], {
+            windowsHide: true,
+            windowsVerbatimArguments: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+        : spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
       const timer = setTimeout(() => {
         try { proc.kill(); } catch { /* noop */ }
         finish(false);

@@ -1,6 +1,6 @@
 {
   "name": "xiaoxiaoyu",
-  "version": "3.3.3",
+  "version": "3.3.4",
   "description": "小小榆 - 多模型AI桌面助手",
   "main": "dist/main/index.js",
   "scripts": {
@@ -85,7 +85,8 @@
     "asarUnpack": [
       "node_modules/sql.js/**",
       "node_modules/node-pty/**",
-      "node_modules/ssh2/**"
+      "node_modules/ssh2/**",
+      "dist/renderer/boot-live.mp4"
     ],
     "mac": {
       "target": [
