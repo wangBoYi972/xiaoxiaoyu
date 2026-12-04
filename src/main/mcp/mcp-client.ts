@@ -110,6 +110,29 @@ interface JSONRPCResponse {
   error?: { code: number; message: string };
 }
 
+/** Windows 上以 .cmd/.bat 暴露的包管理 shim，必须经 cmd.exe 调用 */
+const WIN_SHIM_COMMANDS = new Set(['npx', 'npm', 'yarn', 'pnpm', 'pnpx', 'corepack', 'bunx']);
+
+/**
+ * 解析真正的 spawn 目标。
+ *
+ * Windows 的 CreateProcess 不解析 .cmd/.bat（npx、npm 都是 shim 脚本），
+ * 直接 spawn('npx') 会 ENOENT —— 必须 `cmd.exe /c npx ...`。
+ * node / python / uvx / docker 这类真 exe 仍然直连，避免多余的 cmd 层。
+ */
+function resolveSpawnTarget(command: string, args: string[]): { file: string; args: string[] } {
+  if (process.platform !== 'win32') return { file: command, args };
+
+  const base = (command.split(/[/\\]/).pop() || command).toLowerCase();
+  const isBatch = /\.(cmd|bat)$/i.test(base);
+  const bareName = base.replace(/\.(cmd|bat|exe)$/i, '');
+
+  if (isBatch || WIN_SHIM_COMMANDS.has(bareName)) {
+    return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', command, ...args] };
+  }
+  return { file: command, args };
+}
+
 /**
  * MCP 客户端管理器
  * 管理与 MCP 服务器的 stdio 连接
@@ -160,9 +183,12 @@ export class MCPClient {
   async start(): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
-        this.process = spawn(this.config.command, this.config.args, {
+        const target = resolveSpawnTarget(this.config.command, this.config.args || []);
+        this.process = spawn(target.file, target.args, {
           env: { ...process.env, ...this.config.env },
           stdio: ['pipe', 'pipe', 'pipe'],
+          // Windows 下 cmd.exe/npx 等子进程默认会弹控制台窗口，启动 MCP 服务器时必须隐藏
+          windowsHide: true,
         });
 
         this.process.stdout?.on('data', (data: Buffer) => {

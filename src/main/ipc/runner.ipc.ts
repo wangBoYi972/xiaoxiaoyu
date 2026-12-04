@@ -371,7 +371,7 @@ function send(channel: string, payload: unknown): void {
 /** 在 Windows 上杀掉整棵进程树（npm run 会派生 vite/electron 等子进程） */
 function killTree(pid: number): void {
   if (process.platform === 'win32') {
-    exec(`taskkill /PID ${pid} /T /F`, () => { /* 尽力而为 */ });
+    exec(`taskkill /PID ${pid} /T /F`, { windowsHide: true }, () => { /* 尽力而为 */ });
   } else {
     try { process.kill(-pid, 'SIGKILL'); } catch { /* 已退出 */ }
   }

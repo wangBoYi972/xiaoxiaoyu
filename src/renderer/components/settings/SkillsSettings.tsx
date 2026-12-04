@@ -6,6 +6,7 @@ import {
   ThunderboltOutlined, MoreOutlined, SearchOutlined, AppstoreOutlined,
   CodeOutlined, EditOutlined, TranslationOutlined, BulbOutlined,
   BarChartOutlined, BookOutlined, FileTextOutlined, RobotOutlined,
+  CloudDownloadOutlined,
 } from '@ant-design/icons';
 
 const { Text, Paragraph, Title } = Typography;
@@ -36,6 +37,28 @@ export function SkillsSettings() {
   const [importJson, setImportJson] = useState('');
   const [newSkillForm, setNewSkillForm] = useState<Partial<Skill>>({});
   const [editing, setEditing] = useState(false);
+  const [urlModal, setUrlModal] = useState(false);
+  const [skillUrl, setSkillUrl] = useState('');
+  const [installing, setInstalling] = useState(false);
+
+  const doInstallFromUrl = async () => {
+    const url = skillUrl.trim();
+    if (!url) { message.error('请输入技能地址'); return; }
+    setInstalling(true);
+    try {
+      const r = await api.installSkill({ url });
+      if (r.success) {
+        message.success(`技能已安装（${(r as any).skill?.name || url}），可直接在对话中使用`);
+        setUrlModal(false); setSkillUrl(''); load();
+      } else {
+        message.error(r.error || '安装失败');
+      }
+    } catch (e: any) {
+      message.error(e?.message || '安装失败');
+    } finally {
+      setInstalling(false);
+    }
+  };
 
   const load = async () => {
     try {
@@ -106,6 +129,8 @@ export function SkillsSettings() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <Text strong style={{ fontSize: 15 }}><ThunderboltOutlined style={{ color: '#1677ff', marginRight: 8 }} />技能管理</Text>
         <Space>
+          <Button icon={<CloudDownloadOutlined />} onClick={() => { setSkillUrl(''); setUrlModal(true); }}
+            style={{ borderRadius: 10, fontWeight: 500 }}>从地址安装</Button>
           <Button icon={<ImportOutlined />} onClick={() => { setEditing(false); setInstallModal(true); setImportJson(''); }}
             style={{ borderRadius: 10, fontWeight: 500 }}>导入</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(true); setNewSkillForm({}); setInstallModal(true); }}
@@ -170,6 +195,35 @@ export function SkillsSettings() {
           ))}
         </Row>
       )}
+
+      {/* 从地址安装弹窗 */}
+      <Modal
+        title="从地址安装技能"
+        open={urlModal}
+        onCancel={() => setUrlModal(false)}
+        onOk={doInstallFromUrl}
+        confirmLoading={installing}
+        okText="下载安装"
+        cancelText="取消"
+        width={520}
+        okButtonProps={{ style: { borderRadius: 10, fontWeight: 600 } }}
+        cancelButtonProps={{ style: { borderRadius: 10 } }}
+      >
+        <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
+          支持 GitHub / Gitee 仓库或目录地址、SKILL.md 直链、技能 JSON 直链。
+          GitHub 连不上会自动尝试 jsDelivr 镜像；国内网络推荐 Gitee 地址。
+        </Paragraph>
+        <Input
+          placeholder="https://github.com/用户/仓库/tree/main/skills/xxx"
+          value={skillUrl}
+          onChange={(e) => setSkillUrl(e.target.value)}
+          onPressEnter={doInstallFromUrl}
+          style={{ borderRadius: 10, fontFamily: 'monospace', fontSize: 12 }}
+        />
+        <Paragraph type="secondary" style={{ fontSize: 11, marginTop: 10 }}>
+          安装后技能立即出现在列表中，也可以在对话里直接发地址让 Agent 帮你安装。
+        </Paragraph>
+      </Modal>
 
       {/* 创建/导入弹窗 */}
       <Modal

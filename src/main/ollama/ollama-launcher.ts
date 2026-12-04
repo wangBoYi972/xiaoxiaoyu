@@ -40,7 +40,7 @@ export async function checkOllamaRunning(): Promise<boolean> {
 export function startOllamaServe(): void {
   const exe = getOllamaExePath();
   logger.info(`启动 Ollama: ${exe}`);
-  spawn(exe, ['serve'], { detached: true, stdio: 'ignore' }).unref();
+  spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
 export function openOllamaDownloadPage(): void {
@@ -57,7 +57,7 @@ export async function pullModel(
   const exe = getOllamaExePath();
   logger.info(`下载模型: ${model}`);
   return new Promise((resolve) => {
-    const proc = spawn(exe, ['pull', model]);
+    const proc = spawn(exe, ['pull', model], { windowsHide: true });
     let buffer = '';
     proc.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString();

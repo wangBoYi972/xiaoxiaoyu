@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件/执行命令/搜索），需配合 workspacePath */
     agentMode?: boolean;
+    /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
+    planMode?: boolean;
     /** Agent 工作区根目录（沙箱边界） */
     workspacePath?: string;
   }) => ipcRenderer.invoke('chat:send', data),
@@ -124,6 +126,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
+  // MCP 服务器（主进程 handler：mcp:list-servers / add-server / remove-server / toggle-server / list-tools / call-tool）
+  mcp: {
+    listServers: () => ipcRenderer.invoke('mcp:list-servers'),
+    /** 添加并立即启动；返回 { ok, error? } */
+    addServer: (server: { name: string; command: string; args?: string[]; env?: Record<string, string> }) =>
+      ipcRenderer.invoke('mcp:add-server', server),
+    removeServer: (id: string) => ipcRenderer.invoke('mcp:remove-server', id),
+    toggleServer: (id: string, enabled: boolean) => ipcRenderer.invoke('mcp:toggle-server', id, enabled),
+    /** 所有已启动服务器聚合出的工具（含 inputSchema） */
+    listTools: () => ipcRenderer.invoke('mcp:list-tools'),
+    callTool: (serverId: string, toolName: string, args: Record<string, unknown>) =>
+      ipcRenderer.invoke('mcp:call-tool', serverId, toolName, args),
+  },
+
   // 对话管理
   listConversations: (userId?: number | string) => ipcRenderer.invoke('conv:list', userId),
   getConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:get', id, userId),
@@ -131,10 +147,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('conv:create', data),
   deleteConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:delete', id, userId),
   renameConversation: (id: string, title: string, userId?: number | string) => ipcRenderer.invoke('conv:rename', id, title, userId),
+  pinConversation: (id: string, pinned: boolean, userId?: number | string) => ipcRenderer.invoke('conv:pin', id, pinned, userId),
 
   // 消息管理
   listMessages: (conversationId: string) => ipcRenderer.invoke('msg:list', conversationId),
   deleteMessage: (id: string) => ipcRenderer.invoke('msg:delete', id),
+  searchMessages: (query: string, userId?: number | string, limit?: number) => ipcRenderer.invoke('msg:search', query, userId, limit),
 
   // 设置
   getSetting: (key: string) => ipcRenderer.invoke('settings:get', key),
@@ -170,6 +188,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     write: (filePath: string, content: string) => ipcRenderer.invoke('file:write', filePath, content),
     delete: (filePath: string) => ipcRenderer.invoke('file:delete', filePath),
     rename: (oldPath: string, newPath: string) => ipcRenderer.invoke('file:rename', oldPath, newPath),
+    mkdir: (dirPath: string) => ipcRenderer.invoke('file:mkdir', dirPath),
     listDir: (dirPath: string) => ipcRenderer.invoke('file:list-dir', dirPath),
     search: (workspacePath: string, query: string, filePattern?: string) =>
       ipcRenderer.invoke('file:search', workspacePath, query, filePattern),

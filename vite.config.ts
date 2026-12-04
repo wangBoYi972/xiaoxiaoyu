@@ -1,6 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { readFileSync } from 'fs';
+
+// 版本号唯一真源：package.json。渲染层用 __APP_VERSION__，避免各处写死过期版本
+const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')) as { version: string };
 
 export default defineConfig({
   plugins: [
@@ -13,6 +17,9 @@ export default defineConfig({
       },
     },
   ],
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+  },
   root: '.',
   base: './',
   build: {

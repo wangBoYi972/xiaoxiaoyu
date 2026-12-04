@@ -1,15 +1,11 @@
 import { ipcMain, app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as https from 'https';
-import * as http from 'http';
 import { logger } from '../utils/logger';
+import { installSkillFromUrl, httpGet, type Skill } from './skill-remote';
 
-export interface Skill {
-  id: string; name: string; description: string; icon: string;
-  category: string; systemPrompt: string; temperature?: number;
-  maxTokens?: number; version: string; author?: string; downloadUrl?: string;
-}
+// 技能类型与远程安装逻辑统一放在 skill-remote.ts，这里转发保持旧 import 兼容
+export type { Skill } from './skill-remote';
 
 const BUILTIN_SKILLS: Skill[] = [
   { id: 'general',    name: '通用助手',   description: '多领域智能问答',           icon: '🤖', category: 'utility',   systemPrompt: '你是一位可靠的通用助手。请先准确理解用户目标，再给出清晰、可执行且符合事实的回答；信息不足时说明假设或提出必要的澄清问题。', version: '1.0' },
@@ -72,23 +68,6 @@ function getRepoUrl(): string {
   return '';  // 默认不联网，需在设置中配置技能仓库地址
 }
 
-function httpGet(url: string, timeout = 10000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const client = url.startsWith('https') ? https : http;
-    const req = client.get(url, { timeout }, (res) => {
-      if (res.statusCode === 302 && res.headers.location) {
-        return httpGet(res.headers.location, timeout).then(resolve).catch(reject);
-      }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
-      let body = '';
-      res.on('data', (chunk: Buffer) => body += chunk.toString());
-      res.on('end', () => resolve(body));
-    });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-  });
-}
-
 function loadAllSkills(): Skill[] {
   const skills: Skill[] = [...BUILTIN_SKILLS];
   try {
@@ -131,18 +110,6 @@ export function registerSkillsHandlers(): void {
     }
   });
 
-  // URL 白名单 - 仅允许从可信域名下载技能
-  function isSkillUrlAllowed(url: string): boolean {
-    try {
-      const parsed = new URL(url);
-      // 仅允许 HTTPS
-      if (parsed.protocol !== 'https:') return false;
-      // 白名单域名
-      const allowed = ['raw.githubusercontent.com', 'gist.githubusercontent.com', 'cdn.jsdelivr.net'];
-      return allowed.some(d => parsed.hostname === d || parsed.hostname.endsWith('.' + d));
-    } catch { return false; }
-  }
-
   // 从URL下载安装技能
   ipcMain.handle('skills:install', async (_e, data: { url?: string; skill?: Skill }) => {
     try {
@@ -152,16 +119,7 @@ export function registerSkillsHandlers(): void {
         return { success: true };
       }
       if (data.url) {
-        if (!isSkillUrlAllowed(data.url)) {
-          return { success: false, error: 'URL 不在允许的域名列表中' };
-        }
-        logger.info('从URL下载技能: ' + data.url);
-        const raw = await httpGet(data.url, 30000);
-        const skill = JSON.parse(raw) as Skill;
-        if (!skill.id || !skill.name || !isValidSkillId(skill.id)) return { success: false, error: '技能格式无效' };
-        const filePath = path.join(getSkillsDir(), `${skill.id}.json`);
-        fs.writeFileSync(filePath, raw, 'utf-8');
-        return { success: true };
+        return await installSkillFromUrl(data.url);
       }
       return { success: false, error: '请求数据无效' };
     } catch (e) {

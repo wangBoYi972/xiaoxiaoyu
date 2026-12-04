@@ -83,6 +83,36 @@ export function registerConversationHandlers(): void {
     execute('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?', [title, now, id]);
   });
 
+  ipcMain.handle('conv:pin', (_event, id: string, pinned: boolean, userId?: number | string) => {
+    const target = queryOne('SELECT user_id FROM conversations WHERE id = ?', [id]) as any;
+    if (!target) return;
+    if (target.user_id && String(target.user_id) !== String(userId ?? '')) return;
+    execute('UPDATE conversations SET is_pinned = ? WHERE id = ?', [pinned ? 1 : 0, id]);
+  });
+
+  // 跨会话消息搜索：关键词 LIKE 匹配，带所属会话标题，按时间倒序限量返回
+  ipcMain.handle('msg:search', (_event, query: string, userId?: number | string, limit = 30) => {
+    const q = String(query || '').trim();
+    if (!q) return [];
+    const rows = queryAll(
+      `SELECT m.id, m.conversation_id as conversationId, m.role, m.content, m.created_at as createdAt,
+              c.title as conversationTitle
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.content LIKE ? AND ${ownerFilter(userId).replace(/user_id/g, 'c.user_id')}
+       ORDER BY m.created_at DESC LIMIT ?`,
+      [`%${q}%`, ...ownerParams(userId), Math.min(Number(limit) || 30, 100)]
+    );
+    // 返回摘要而不是全文：命中词前后各留 80 字
+    return rows.map((r: any) => {
+      const idx = String(r.content).indexOf(q);
+      const start = Math.max(0, idx - 80);
+      const snippet = idx >= 0
+        ? (start > 0 ? '…' : '') + String(r.content).slice(start, idx + q.length + 80) + (idx + q.length + 80 < String(r.content).length ? '…' : '')
+        : String(r.content).slice(0, 160);
+      return { ...r, snippet };
+    });
+  });
+
   ipcMain.handle('msg:delete', (_event, id: string) => {
     if (!id || typeof id !== 'string') return { success: false };
     execute('DELETE FROM messages WHERE id = ?', [id]);

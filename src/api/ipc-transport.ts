@@ -96,6 +96,9 @@ export class IpcTransport implements ApiTransport {
   async renameConversation(id: string, title: string): Promise<void> {
     return this.api.renameConversation(id, title, this.currentUserId());
   }
+  async pinConversation(id: string, pinned: boolean): Promise<void> {
+    return this.api.pinConversation(id, pinned, this.currentUserId());
+  }
 
   // ========== Messages ==========
   async listMessages(conversationId: string): Promise<Message[]> {
@@ -103,6 +106,11 @@ export class IpcTransport implements ApiTransport {
   }
   async deleteMessage(id: string): Promise<{ success: boolean }> {
     return this.api.deleteMessage(id);
+  }
+  async searchMessages(query: string, limit?: number): Promise<Array<{
+    id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
+  }>> {
+    return this.api.searchMessages(query, this.currentUserId(), limit);
   }
 
   // ========== Settings ==========

@@ -193,6 +193,8 @@ export interface ApiTransport {
     skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件 / 执行命令 / 搜索） */
     agentMode?: boolean;
+    /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
+    planMode?: boolean;
     /** Agent 工作区根目录（沙箱边界，必填于 agentMode） */
     workspacePath?: string;
   }): Promise<void>;
@@ -216,10 +218,14 @@ export interface ApiTransport {
   createConversation(data: { title?: string; modelId: string; providerId: string; workspacePath?: string }): Promise<Conversation>;
   deleteConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;
+  pinConversation(id: string, pinned: boolean): Promise<void>;
 
   // ========== Messages ==========
   listMessages(conversationId: string): Promise<Message[]>;
   deleteMessage(id: string): Promise<{ success: boolean }>;
+  searchMessages(query: string, limit?: number): Promise<Array<{
+    id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
+  }>>;
 
   // ========== Settings ==========
   getSetting(key: string): Promise<string | null>;

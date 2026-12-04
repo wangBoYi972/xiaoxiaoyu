@@ -18,6 +18,7 @@ import { formatSkillCatalog, type SkillGrant } from './skill-loader';
 import { warmUp } from './ts-service';
 import { planToolBatches } from './tool-scheduler';
 import { registerMcpTools, buildMcpHint } from './mcp-tools';
+import { buildMemoryPrompt } from './memory';
 import { getPermissionConfig } from './permissions';
 import { SamplingBudget, SamplingQuotaExceeded, loadQuotaFromSettings } from './sampling-budget';
 import { pathToFileURL } from 'url';
@@ -44,6 +45,10 @@ interface AgentRunOptions {
   checkpointId?: string;
   /** 计划提交后的批准等待（Plan 模式） */
   requestPlanApproval?: () => Promise<boolean>;
+  /** 沙箱根目录（默认 = cwd）。工作区位于用户主目录下时放宽为主目录，允许写桌面等外部位置 */
+  sandboxRoot?: string;
+  /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
+  planMode?: boolean;
   /** 子代理递归深度：>0 时不再注册 task 工具，避免无限派生 */
   depth?: number;
   onChunk: (chunk: UnifiedStreamChunk) => void;
@@ -51,6 +56,16 @@ interface AgentRunOptions {
 
 const MAX_ITERATIONS = 20;
 const MAX_TOOL_OUTPUT = 16 * 1024;
+/** 计划模式下允许的只读工具：调研用，不产生任何副作用 */
+const PLAN_READ_ONLY_TOOLS = new Set([
+  'list_dir', 'read_file', 'search_files', 'search_codebase',
+  'web_fetch', 'web_search', 'run_diagnostics',
+  'list_skills', 'use_skill', 'memory',
+  'git_status', 'git_diff', 'git_log', 'build_codebase_index',
+]);
+const PLAN_BLOCKED_OUTPUT =
+  '计划模式：该工具有副作用，已被禁用。请先用只读工具（read_file / search_files / web_search / git_diff 等）完成调研，' +
+  '然后调用 plan 工具提交计划；用户批准后即可解除限制开始执行。';
 /** 同一批只读工具的最大并发数（再高收益递减，且会挤占文件句柄） */
 const TOOL_CONCURRENCY = Number(process.env.XXY_TOOL_CONCURRENCY || 6);
 /** 上下文预算（token）。超预算时把旧消息压成摘要，避免长任务中途爆窗。 */
@@ -58,15 +73,30 @@ const CONTEXT_BUDGET = Number(process.env.XXY_CONTEXT_BUDGET || 80_000);
 /** 历史摘要的硬上限，防止多轮压缩后摘要本身无限膨胀 */
 const DIGEST_MAX_CHARS = 4_000;
 
-function buildAgentSystemPrompt(cwd: string): string {
+function buildAgentSystemPrompt(cwd: string, sandboxRoot?: string): string {
   const platform = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
+  // 未打开具体项目时，主进程会把工作区回退到用户主目录：桌面、下载、文档都在沙箱内
+  const home = path.resolve(process.platform === 'win32'
+    ? (process.env.USERPROFILE || process.env.HOME || cwd)
+    : (process.env.HOME || cwd));
+  const isHome = path.resolve(cwd) === home;
+  const root = path.resolve(sandboxRoot || cwd);
+  const isRootHome = root === home;
+  const workspaceLine = isHome
+    ? `- 当前工作区: ${cwd}（用户没有打开具体项目，这是你的默认沙箱 = 用户主目录。桌面在此目录下的 Desktop 子目录，下载在 Downloads 子目录）`
+    : isRootHome
+      ? `- 当前工作区: ${cwd}（相对路径以它为基准）。你的沙箱边界是用户主目录 ${root}：除了工作区，你也可以用绝对路径读写桌面（${path.join(root, 'Desktop')}）、下载、文档等主目录下的其他位置（写入会请求用户确认）`
+      : `- 当前工作区: ${cwd}（你的所有文件操作和命令都以它为根目录）`;
+  // 长期记忆注入：全局 + 项目两级 MEMORY.md，Agent 可用 memory 工具增改
+  const memorySection = buildMemoryPrompt(cwd);
   return [
     '你是小小榆 Agent，一个运行在用户桌面上的编程智能体。你可以操作用户打开的项目目录来完成任务。',
     '',
     `# 环境`,
     `- 操作系统: ${platform}`,
-    `- 当前工作区: ${cwd}（你的所有文件操作和命令都以它为根目录）`,
+    workspaceLine,
     `- 当前时间: ${new Date().toLocaleString('zh-CN')}`,
+    ...(memorySection ? ['', memorySection] : []),
     '',
     '# 可用工具',
     '- list_dir: 浏览目录结构',
@@ -75,6 +105,7 @@ function buildAgentSystemPrompt(cwd: string): string {
     '- apply_patch: 一次提交多文件改动，全部成功才落盘（跨文件重构必用）',
     '- write_file: 新建文件或整体重写',
     '- list_skills / use_skill: 查看并加载已注册技能（有匹配技能时先加载再动手）',
+    '- install_skill: 从地址安装技能（用户发来 GitHub/Gitee 技能地址时用它下载到技能库）',
     '- search_files: 按文件名 / 内容关键字 / glob 搜索（遵守 .gitignore）',
     '- search_codebase: 语义/向量检索代码库（不知道代码在哪时优先用它）',
     '- build_codebase_index: 建立或更新语义索引（search_codebase 为空时先跑它）',
@@ -86,6 +117,7 @@ function buildAgentSystemPrompt(cwd: string): string {
     '- web_search: 联网搜索（找文档、查报错、确认版本行为）',
     '- web_fetch: 抓取网页正文（官方文档、API 说明）',
     '- run_diagnostics: 跑项目自带 typecheck / lint，列出错误',
+    '- memory: 读写你的长期记忆（跨会话生效；用户偏好、项目约定、踩坑教训当场记一条）',
     '',
     '# 工作准则',
     '1. 先观察再动手：修改前先 read_file / search_files 了解现状，不要凭空猜测文件内容。',
@@ -192,6 +224,9 @@ export class AgentRunner {
 
   async *run(options: AgentRunOptions): AsyncGenerator<UnifiedStreamChunk> {
     const agentMode = !!options.agentMode && !!options.cwd;
+    // 计划模式：plan 提交并获用户批准前，只放行只读工具
+    const planMode = !!options.planMode && agentMode;
+    let planApproved = !planMode;
     let messages = [...options.messages];
     let iteration = 0;
     /** 本轮生效的技能授权（use_skill 设置，只影响本轮） */
@@ -207,13 +242,20 @@ export class AgentRunner {
           source: 'internal',
           modelDescription: def.description,
           inputSchema: def.parameters,
-          invoke: (parameters) => executeBuiltinTool(def.name, parameters, {
-            cwd: options.cwd!,
-            requestConfirm: options.requestConfirm,
-            checkpointId: options.checkpointId,
-            getActiveSkill: () => activeSkillGrant,
-            onSkillActivated: (grant) => { activeSkillGrant = grant; },
-          }),
+          invoke: (parameters) => {
+            if (planMode && !planApproved && !PLAN_READ_ONLY_TOOLS.has(def.name)) {
+              logger.info(`计划模式拦截副作用工具: ${def.name}`);
+              return Promise.resolve({ success: false, output: PLAN_BLOCKED_OUTPUT });
+            }
+            return executeBuiltinTool(def.name, parameters, {
+              cwd: options.cwd!,
+              sandboxRoot: options.sandboxRoot,
+              requestConfirm: options.requestConfirm,
+              checkpointId: options.checkpointId,
+              getActiveSkill: () => activeSkillGrant,
+              onSkillActivated: (grant) => { activeSkillGrant = grant; },
+            });
+          },
         });
       }
     }
@@ -222,6 +264,7 @@ export class AgentRunner {
     const mcpOpts = {
       requestConfirm: options.requestConfirm,
       getActiveSkill: () => activeSkillGrant,
+      planGate: planMode ? () => planApproved : undefined,
     };
     const mcpSummary = registerMcpTools(toolService, mcpManager, mcpOpts);
 
@@ -334,6 +377,8 @@ export class AgentRunner {
             ? await options.requestPlanApproval()
             : true;
           approvePlan(approved);
+          // 计划模式下批准即解锁全部工具（拒绝则维持只读，让模型改计划）
+          if (approved) planApproved = true;
           return {
             success: approved,
             output: approved
@@ -451,8 +496,22 @@ export class AgentRunner {
     let compactDigest = '';
 
     let systemPrompt = agentMode && options.cwd
-      ? [options.systemPrompt, buildAgentSystemPrompt(options.cwd)].filter(Boolean).join('\n\n')
+      ? [options.systemPrompt, buildAgentSystemPrompt(options.cwd, options.sandboxRoot)].filter(Boolean).join('\n\n')
       : options.systemPrompt;
+
+    // 计划模式：明确告知工具受限与流程要求
+    if (planMode) {
+      systemPrompt = [
+        systemPrompt,
+        [
+          '# 计划模式（Plan Mode）已开启',
+          '- 现在处于调研阶段：只能使用只读工具（read_file / list_dir / search_files / search_codebase / web_search / web_fetch / git_status / git_diff / git_log / run_diagnostics）。',
+          '- 写文件、执行命令、apply_patch 等副作用工具已被禁用，调用会被拒绝——不要反复尝试。',
+          '- 调研完成后必须调用 plan 工具提交计划（goal + 3-8 步），等待用户批准。',
+          '- 用户批准后限制自动解除，你再按计划执行（todo_write 跟踪进度）。',
+        ].join('\n'),
+      ].filter(Boolean).join('\n\n');
+    }
 
     // 项目指令文件 + RAG 语义检索
     if (agentMode && options.cwd) {

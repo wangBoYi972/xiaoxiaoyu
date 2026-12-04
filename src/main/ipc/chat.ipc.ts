@@ -1,4 +1,5 @@
-import { ipcMain, BrowserWindow } from 'electron';
+import { ipcMain, BrowserWindow, app, Notification } from 'electron';
+import * as path from 'path';
 import { exec } from 'child_process';
 import { getDatabase, saveDatabase } from '../store/database';
 import { decryptApiKey } from '../store/crypto';
@@ -14,7 +15,7 @@ import { recordTokenUsage, summarizeTokenUsage } from '../store/usage-log';
 import { getAgentState, setActiveConversation, clearAgentState, approvePlan } from '../agent/agent-state';
 import { compactForModel } from '../agent/compact';
 import type { PermissionGrant, PermissionRequestPayload, RiskLevel } from '../../shared/agent-types';
-import { isWorkspaceApproved } from './file.ipc';
+import { isWorkspaceApproved, approveWorkspace } from './file.ipc';
 import {
   requireString, optionalString, requireArray, requireEnum,
   optionalNumber, optionalBoolean, ValidationError, isValidationError,
@@ -101,7 +102,18 @@ function makeConfirmer(sender: Electron.WebContents): (title: string, detail: st
       return;
     }
     sender.send('agent:confirm-request', { id, title, detail, tool, risk } as PermissionRequestPayload);
+    notifyIfUnfocused(BrowserWindow.fromWebContents(sender), '小小榆 · 等待你的确认', detail || title);
   });
+}
+
+/** 窗口未聚焦时弹系统通知（长任务完成 / 等待确认），避免用户盯着屏幕干等 */
+function notifyIfUnfocused(win: BrowserWindow | null, title: string, body: string): void {
+  try {
+    if (!Notification.isSupported()) return;
+    if (win && !win.isDestroyed() && win.isFocused()) return;
+    const text = String(body || '').replace(/\s+/g, ' ').slice(0, 160);
+    new Notification({ title, body: text, silent: false }).show();
+  } catch { /* 通知失败不影响主流程 */ }
 }
 
 /**
@@ -232,6 +244,8 @@ export function registerChatHandlers(): void {
     let skipUserPersist = false;
     let agentMode: boolean | undefined;
     let workspacePath: string | undefined;
+    let sandboxRoot: string | undefined;
+    let planMode: boolean | undefined;
 
     try {
       const raw = (data || {}) as Record<string, any>;
@@ -252,6 +266,7 @@ export function registerChatHandlers(): void {
       skipUserPersist = raw.skipUserPersist === true;
       agentMode = optionalBoolean(raw.agentMode, 'agentMode');
       workspacePath = optionalString(raw.workspacePath, 'workspacePath', { max: 4096 });
+      planMode = optionalBoolean(raw.planMode, 'planMode');
     } catch (e) {
       const msg = isValidationError(e) ? e.message : '请求参数不合法';
       logger.warn(`chat:send 入参校验失败: ${msg}`);
@@ -301,6 +316,16 @@ export function registerChatHandlers(): void {
       if (prepared.digest) {
         systemPrompt = [systemPrompt, prepared.digest].filter(Boolean).join('\n\n');
       }
+      // 用户请求预览：流结束后弹系统通知用（done chunk 里不能引用后面才声明的 lastUserText）
+      const userRequestPreview = (() => {
+        for (let i = trimmedMessages.length - 1; i >= 0; i--) {
+          const m = trimmedMessages[i];
+          if (m?.role !== 'user') continue;
+          const c = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.find((p: any) => p?.type === 'text')?.text || '' : '';
+          return String(c).replace(/\s+/g, ' ').trim();
+        }
+        return '';
+      })();
       logger.info(`发送聊天: provider=${providerId}, model=${modelId}, msgs=${trimmedMessages.length}, hasKey=${!!providerConfig.apiKey}`);
 
       // 获取 MCP 工具列表
@@ -314,12 +339,32 @@ export function registerChatHandlers(): void {
 
       // 代码协作不再按模型白名单拦截；工具能否执行取决于适配器是否把 tools 发给接口。
       const useAgent = !!agentMode;
-      if (useAgent && (!workspacePath || !isWorkspaceApproved(workspacePath))) {
-        win.webContents.send('chat:stream-chunk', {
-          type: 'error',
-          error: { message: 'Agent 模式需要先打开一个项目工作区', code: 'NO_WORKSPACE' },
-        });
-        return;
+      if (useAgent) {
+        if (!workspacePath) {
+          // 未打开项目：回退到用户主目录作为沙箱根（桌面/下载/文档都在其下，Agent 仍可干活）。
+          // 写文件、跑命令依旧受权限模式约束（workspace-write 档会逐次弹确认）。
+          workspacePath = app.getPath('home');
+          if (!isWorkspaceApproved(workspacePath)) approveWorkspace(workspacePath);
+          logger.info(`Agent 未指定工作区，回退到用户主目录: ${workspacePath}`);
+        }
+        if (!isWorkspaceApproved(workspacePath)) {
+          win.webContents.send('chat:stream-chunk', {
+            type: 'error',
+            error: { message: '该目录未授权为工作区，请通过「选择目录」重新打开', code: 'NO_WORKSPACE' },
+          });
+          return;
+        }
+        // 工作区在用户主目录下时，沙箱边界放宽为主目录：
+        // 模型可用绝对路径写桌面、下载等工作区外文件（写入仍逐次弹确认），
+        // 避免「打开 Desktop 子项目后让它在桌面建文件」被路径越界拦死。
+        const homeRoot = path.resolve(app.getPath('home'));
+        const norm = (x: string) => (process.platform === 'win32' ? x.toLowerCase() : x);
+        const nWs = norm(path.resolve(workspacePath));
+        const nHome = norm(homeRoot);
+        if (nWs !== nHome && nWs.startsWith(nHome + path.sep)) {
+          sandboxRoot = homeRoot;
+          logger.info(`工作区位于用户主目录下，沙箱边界放宽为: ${homeRoot}`);
+        }
       }
 
       // 使用 AgentRunner 替代直接调用 modelRouter
@@ -343,6 +388,8 @@ export function registerChatHandlers(): void {
         cwd: workspacePath,
         requestConfirm: useAgent ? makeConfirmer(win.webContents) : undefined,
         requestPlanApproval: useAgent ? requestPlanApproval : undefined,
+        sandboxRoot: useAgent ? sandboxRoot : undefined,
+        planMode: useAgent && planMode,
         checkpointId,
         onChunk: () => {}, // 暂不需要
       });
@@ -417,6 +464,12 @@ export function registerChatHandlers(): void {
         }
 
         win.webContents.send('chat:stream-chunk', chunk);
+        // 长任务系统通知：窗口不在前台时，完成/出错/被停都提醒一声
+        if (chunk.type === 'done') {
+          notifyIfUnfocused(win, '小小榆 · 任务完成', `${(userRequestPreview || '').slice(0, 60)}${chunk.doneReason === 'error' ? '（中途出错，可点继续）' : ' ✓'}`);
+        } else if (chunk.type === 'error') {
+          notifyIfUnfocused(win, '小小榆 · 任务出错', String(chunk.error?.message || '').slice(0, 120));
+        }
         if (checkpointId && chunk.type === 'tool-result' && chunk.toolResult?.success && (chunk.toolResult.name === 'write_file' || chunk.toolResult.name === 'edit_file')) {
           const { listCheckpointFiles } = await import('../agent/checkpoints');
           win.webContents.send('agent:checkpoint', { id: checkpointId, files: listCheckpointFiles(checkpointId) });

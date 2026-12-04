@@ -333,7 +333,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           height: 38, display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '0 10px 0 16px',
         }}>
-          <Text style={{ fontSize: 12, color: isDark ? 'rgba(255,255,255,0.3)' : 'rgba(10,37,64,0.3)' }}>小小榆 v3.0.0</Text>
+          <Text style={{ fontSize: 12, color: isDark ? 'rgba(255,255,255,0.3)' : 'rgba(10,37,64,0.3)' }}>小小榆 v{__APP_VERSION__}</Text>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2 }} className="titlebar-no-drag">
             <WinBtn icon={<MinusOutlined />} color={isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.35)'}
               hoverColor="#f5a623" onClick={() => api.minimizeWindow()} title="最小化" />
@@ -370,7 +370,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               </div>
             ))}
           </div>
-          <Text style={{ color: isDark ? 'rgba(255,255,255,0.3)' : 'rgba(10,37,64,0.3)', fontSize: 11 }}>© 2025 小小榆 v3.0.0 · 如鱼得水，智在必得</Text>
+          <Text style={{ color: isDark ? 'rgba(255,255,255,0.3)' : 'rgba(10,37,64,0.3)', fontSize: 11 }}>© 2025 小小榆 v{__APP_VERSION__} · 如鱼得水，智在必得</Text>
         </div>
       )}
 

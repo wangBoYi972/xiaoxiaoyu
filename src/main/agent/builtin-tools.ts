@@ -13,11 +13,16 @@ import { applyEdit, planPatches, summarizePatches, type PatchOp } from './edit-u
 import { decidePermission, getPermissionConfig, checkSkillScope } from './permissions';
 import { loadSkills, getSkillBody, buildSkillGrant, describeSkillGrant, describeSkillScripts, skillAllowsTool, skillAllowsCommand, scriptCommand, type SkillGrant } from './skill-loader';
 import { getFileDiagnostics, getAffectedDiagnostics, isWarm, warmUp } from './ts-service';
+import { getWorkspaceMemoryPath, getGlobalMemoryPath, readMemoryText, appendMemory, replaceMemory } from './memory';
+import { installSkillFromUrl } from '../ipc/skill-remote';
 import type { AffectedResult } from './ts-service';
 
 export interface ToolContext {
-  /** 工作区根目录（沙箱边界） */
+  /** 工作区根目录（相对路径的解析基准） */
   cwd: string;
+  /** 沙箱根目录（默认 = cwd）。工作区在用户主目录下时主进程会放宽到主目录，
+   *  模型可用绝对路径写桌面/下载等工作区外文件，写入仍逐次弹确认。 */
+  sandboxRoot?: string;
   /** 有副作用的工具执行前请求用户确认（由 chat.ipc 提供渲染进程弹窗实现） */
   requestConfirm?: (title: string, detail: string, tool?: string) => Promise<boolean>;
   /** 本轮 Agent 改动检查点。写入前记下原文，供整轮撤销。 */
@@ -38,12 +43,23 @@ const IGNORED_DIRS = new Set([
   'coverage', '.cache', 'tmp', 'out', 'release', '.venv', '__pycache__',
 ]);
 
-/** 解析路径并确保在工作区内（防路径穿越） */
-function resolveSafe(cwd: string, p: string): string {
-  const root = path.resolve(cwd);
-  const resolved = path.resolve(root, p || '.');
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-    throw new Error(`路径越界: 只能访问工作区 ${root} 内的文件`);
+/** 解析路径并确保在沙箱内（防路径穿越）。
+ *  相对路径按 cwd（工作区）解析；绝对路径允许落在沙箱根（sandboxRoot || cwd）内，
+ *  这样工作区在用户主目录下时，模型可以写桌面、下载等主目录内的其他位置。 */
+function resolveSafe(cwd: string, p: string, sandboxRoot?: string): string {
+  const root = path.resolve(sandboxRoot || cwd);
+  const base = path.resolve(cwd);
+  const resolved = path.isAbsolute(p || '.') ? path.resolve(p || '.') : path.resolve(base, p || '.');
+  // Windows 盘符大小写不敏感，比较时统一小写
+  const norm = (x: string) => (process.platform === 'win32' ? x.toLowerCase() : x);
+  const nResolved = norm(resolved);
+  const nRoot = norm(root);
+  if (nResolved !== nRoot && !nResolved.startsWith(nRoot + path.sep)) {
+    throw new Error(
+      sandboxRoot && norm(path.resolve(cwd)) !== nRoot
+        ? `路径越界: 目标必须在沙箱根 ${root} 内。工作区是 ${path.resolve(cwd)}，可用绝对路径访问桌面/下载等主目录下的其他位置`
+        : `路径越界: 只能访问工作区 ${root} 内的文件`,
+    );
   }
   return resolved;
 }
@@ -516,6 +532,41 @@ cwd 传相对工作区的目录（如技能目录），不要自己拼绝对路�
         required: ['name'],
       },
     },
+    {
+      name: 'memory',
+      description: `读写你的长期记忆（跨会话生效，每次新会话自动注入）。两种范围：
+- workspace（默认）：当前项目的约定与事实，如端口/命令/架构决定/踩坑教训。
+- global：用户本人的偏好与习惯，跨项目生效，如"回复要简洁中文"。
+写入免确认（这是你的私有笔记区，不是用户文件）。
+何时记：用户明确说"记住…"，或用户表达偏好/纠正你的做法/给出项目关键事实时，当场用 append 记一条（一句话一条，带结论不要带过程）。
+不要记：一次性任务细节、代码内容、临时状态。记忆快满时用 replace 合并或删除过时条目。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['read', 'append', 'replace'], description: 'read=查看；append=追加一条；replace=修正旧条目' },
+          scope: { type: 'string', enum: ['workspace', 'global'], description: '默认 workspace' },
+          text: { type: 'string', description: 'append 时的内容（一条，≤4000 字符）' },
+          old_text: { type: 'string', description: 'replace 时必填：要改掉的原文（逐字匹配且唯一，含日期前缀）' },
+          new_text: { type: 'string', description: 'replace 时的新文本，传空串表示删除该条' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'install_skill',
+      description: `从地址安装技能到技能库，安装成功后立即可以 list_skills / use_skill 调用。支持：
+- GitHub 仓库或目录地址（自动定位 SKILL.md，连不上自动尝试 jsDelivr 镜像）
+- Gitee 仓库地址（国内网络推荐）
+- raw.githubusercontent.com / cdn.jsdelivr.net 的 SKILL.md 或技能 JSON 直链
+用户发来一个技能地址（比如"装这个技能: https://github.com/..."）时，用这个工具安装，装完告诉用户技能名和用法。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '技能地址（GitHub/Gitee 仓库、目录、或 SKILL.md / JSON 直链）' },
+        },
+        required: ['url'],
+      },
+    },
   ];
 }
 
@@ -526,7 +577,7 @@ export function isBuiltinTool(name: string): boolean {
     'git_status', 'git_diff', 'git_log', 'git_commit', 'git_create_branch',
     'start_process', 'read_process_output', 'kill_process', 'list_processes',
     'web_fetch', 'web_search', 'run_diagnostics',
-    'apply_patch', 'list_skills', 'use_skill',
+    'apply_patch', 'list_skills', 'use_skill', 'memory', 'install_skill',
   ].includes(name);
 }
 
@@ -572,6 +623,8 @@ export async function executeBuiltinTool(
       case 'apply_patch': return await toolApplyPatch(ctx, args);
       case 'list_skills': return toolListSkills(ctx);
       case 'use_skill': return toolUseSkill(ctx, args);
+      case 'memory': return toolMemory(ctx, args);
+      case 'install_skill': return await toolInstallSkill(args);
       default: return { success: false, output: `未知工具: ${name}` };
     }
   } catch (e: any) {
@@ -580,8 +633,57 @@ export async function executeBuiltinTool(
   }
 }
 
+/** 从地址安装技能：下载与解析在 skill-remote.ts，这里只做结果呈现 */
+async function toolInstallSkill(args: any) {
+  const url = String(args.url || '').trim();
+  if (!url) return { success: false, output: '缺少 url 参数' };
+  const r = await installSkillFromUrl(url);
+  if (!r.success || !r.skill) return { success: false, output: r.error || '安装失败' };
+  return {
+    success: true,
+    output: [
+      `技能已安装到技能库：`,
+      `- id: ${r.skill.id}`,
+      `- 名称: ${r.skill.name}`,
+      `- 描述: ${r.skill.description}`,
+      `现在可以立即用 use_skill（id=${r.skill.id}）加载并按其说明执行任务。`,
+    ].join('\n'),
+  };
+}
+
+/** 长期记忆：固定文件读写，不走工作区沙箱（路径由本模块决定，模型传不进任意路径），写入免确认 */
+function toolMemory(ctx: ToolContext, args: any) {
+  const action = String(args.action || '');
+  const scope = args.scope === 'global' ? 'global' : 'workspace';
+  const label = scope === 'global' ? '全局记忆' : '项目记忆';
+  const filePath = scope === 'global'
+    ? getGlobalMemoryPath()
+    : getWorkspaceMemoryPath(ctx.cwd);
+
+  if (action === 'read') {
+    const content = readMemoryText(filePath);
+    if (!content) return { success: true, output: `${label}目前是空的。` };
+    return { success: true, output: truncate(content) };
+  }
+
+  if (action === 'append') {
+    const r = appendMemory(filePath, String(args.text || ''), label);
+    return { success: r.ok, output: r.output };
+  }
+
+  if (action === 'replace') {
+    if (typeof args.old_text !== 'string' || !args.old_text) {
+      return { success: false, output: 'replace 需要 old_text（可先 action=read 查看原文）' };
+    }
+    const r = replaceMemory(filePath, args.old_text, String(args.new_text ?? ''));
+    return { success: r.ok, output: r.output };
+  }
+
+  return { success: false, output: `未知 action: ${action}（支持 read / append / replace）` };
+}
+
 async function toolListDir(ctx: ToolContext, args: any) {
-  const dir = resolveSafe(ctx.cwd, args.path || '.');
+  const dir = resolveSafe(ctx.cwd, args.path || '.', ctx.sandboxRoot);
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const lines: string[] = [];
   for (const entry of entries) {
@@ -600,7 +702,7 @@ async function toolListDir(ctx: ToolContext, args: any) {
 
 async function toolReadFile(ctx: ToolContext, args: any) {
   if (!args.path) throw new Error('缺少 path 参数');
-  const filePath = resolveSafe(ctx.cwd, args.path);
+  const filePath = resolveSafe(ctx.cwd, args.path, ctx.sandboxRoot);
   const stat = await fs.stat(filePath);
   if (stat.size > 2 * 1024 * 1024) throw new Error('文件过大（>2MB），不支持读取');
   const raw = await fs.readFile(filePath, 'utf8');
@@ -620,7 +722,7 @@ async function toolReadFile(ctx: ToolContext, args: any) {
 
 async function toolWriteFile(ctx: ToolContext, args: any) {
   if (!args.path || typeof args.content !== 'string') throw new Error('缺少 path 或 content 参数');
-  const filePath = resolveSafe(ctx.cwd, args.path);
+  const filePath = resolveSafe(ctx.cwd, args.path, ctx.sandboxRoot);
   let before: string | null = null;
   try { before = await fs.readFile(filePath, 'utf8'); } catch (error: any) {
     if (error?.code !== 'ENOENT') throw error;
@@ -646,7 +748,7 @@ async function toolEditFile(ctx: ToolContext, args: any) {
     throw new Error('缺少 path / old_string / new_string 参数');
   }
   if (oldStr === newStr) throw new Error('old_string 与 new_string 相同');
-  const filePath = resolveSafe(ctx.cwd, p);
+  const filePath = resolveSafe(ctx.cwd, p, ctx.sandboxRoot);
   const content = await fs.readFile(filePath, 'utf8');
 
   // 精确 → 换行符 → 行尾空白 → 忽略缩进，逐级降级；内容本身必须一致
@@ -673,7 +775,7 @@ async function toolApplyPatch(ctx: ToolContext, args: any) {
   if (ops.length > 20) throw new Error('单次补丁最多 20 个文件，请分批提交');
 
   // 先全量校验，任何一个不合法就整批不写
-  const plan = await planPatches(ops, (p) => resolveSafe(ctx.cwd, p));
+  const plan = await planPatches(ops, (p) => resolveSafe(ctx.cwd, p, ctx.sandboxRoot));
   if (!plan.ok) {
     const idx = typeof plan.failedIndex === 'number' ? `第 ${plan.failedIndex + 1} 个文件：` : '';
     return {
@@ -712,7 +814,7 @@ async function toolRunCommand(ctx: ToolContext, args: any) {
   const command = String(args.command || '').trim();
   if (!command) throw new Error('缺少 command 参数');
   // 技能脚本 / monorepo 子包需要在自己的目录里跑，路径仍受工作区沙箱约束
-  const cwd = resolveSafe(ctx.cwd, args.cwd || '.');
+  const cwd = resolveSafe(ctx.cwd, args.cwd || '.', ctx.sandboxRoot);
 
   // 交互式/危险命令拦截
   const blocked = /^\s*(ssh|telnet|sudo|su\s|shutdown|restart|format|diskpart)\b/i.test(command)
@@ -760,7 +862,7 @@ async function toolSearchFiles(ctx: ToolContext, args: any) {
   const query = String(args.query || '').trim();
   const content = String(args.content || '').trim();
   if (!query && !content) throw new Error('缺少 query 或 content 参数');
-  const root = resolveSafe(ctx.cwd, args.path || '.');
+  const root = resolveSafe(ctx.cwd, args.path || '.', ctx.sandboxRoot);
 
   const result = await searchWorkspace({
     root,
@@ -793,7 +895,7 @@ async function toolSearchFiles(ctx: ToolContext, args: any) {
 async function toolStartProcess(ctx: ToolContext, args: any) {
   const command = String(args.command || '').trim();
   if (!command) throw new Error('缺少 command 参数');
-  const dir = resolveSafe(ctx.cwd, args.cwd || '.');
+  const dir = resolveSafe(ctx.cwd, args.cwd || '.', ctx.sandboxRoot);
   const env = args.env && typeof args.env === 'object'
     ? Object.fromEntries(Object.entries(args.env).map(([k, v]) => [k, String(v)]))
     : undefined;

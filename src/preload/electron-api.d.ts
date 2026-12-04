@@ -28,6 +28,8 @@ export interface ElectronAPI {
     skipUserPersist?: boolean;
     /** Agent 模式：注入内置工具（读写文件 / 执行命令 / 搜索） */
     agentMode?: boolean;
+    /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
+    planMode?: boolean;
     /** Agent 工作区根目录（沙箱边界） */
     workspacePath?: string;
   }) => Promise<void>;
@@ -68,6 +70,17 @@ export interface ElectronAPI {
   /** 批准或拒绝当前计划 */
   respondAgentPlan: (approved: boolean) => void;
 
+  // ========== MCP 服务器 ==========
+  mcp: {
+    listServers: () => Promise<MCPServerInfo[]>;
+    addServer: (server: { name: string; command: string; args?: string[]; env?: Record<string, string> }) =>
+      Promise<{ ok: boolean; error?: string; toolCount?: number }>;
+    removeServer: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    toggleServer: (id: string, enabled: boolean) => Promise<{ ok: boolean; error?: string; toolCount?: number }>;
+    listTools: () => Promise<MCPToolInfo[]>;
+    callTool: (serverId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  };
+
   // ========== Workspace ==========
   workspace: {
     open: () => Promise<IpcResult & { workspace?: { path: string; name: string; fileTree: FileNode[] } }>;
@@ -99,6 +112,7 @@ export interface ElectronAPI {
     getDiff: (filePath: string) => Promise<IpcResult & { diff?: string }>;
     delete: (filePath: string) => Promise<IpcResult>;
     rename: (oldPath: string, newPath: string) => Promise<IpcResult>;
+    mkdir: (dirPath: string) => Promise<IpcResult & { path?: string }>;
   };
 
   listConversations: (userId?: number | string) => Promise<Conversation[]>;
@@ -106,9 +120,13 @@ export interface ElectronAPI {
   createConversation: (data: { title?: string; modelId: string; providerId: string; userId?: number | string }) => Promise<Conversation>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
+  pinConversation: (id: string, pinned: boolean) => Promise<void>;
 
   listMessages: (conversationId: string) => Promise<Message[]>;
   deleteMessage: (id: string) => Promise<{ success: boolean }>;
+  searchMessages: (query: string, userId?: number | string, limit?: number) => Promise<Array<{
+    id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
+  }>>;
 
   getSetting: (key: string) => Promise<string | null>;
   setSetting: (key: string, value: string) => Promise<void>;
@@ -294,6 +312,27 @@ export interface ModelInfo {
   maxTokens: number;
   supportsVision: boolean;
   supportsThinking: boolean;
+}
+
+/** mcp-config.json 里的一条服务器配置 + 运行时状态 */
+export interface MCPServerInfo {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  disabled: boolean;
+  status: 'running' | 'stopped' | 'error';
+  /** 该服务器当前暴露的工具数（0 表示没启动或没工具） */
+  toolCount: number;
+}
+
+export interface MCPToolInfo {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
 }
 
 declare global {

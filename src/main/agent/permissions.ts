@@ -234,6 +234,10 @@ export function describeMode(mode: PermissionMode): string {
  */
 const SKILL_CONTROL_TOOLS = new Set([
   'use_skill', 'list_skills', 'plan', 'todo_write', 'task',
+  // 长期记忆是 Agent 自身的笔记区（固定文件、写入免确认），任何技能下都应可用
+  'memory',
+  // 技能安装入口本身必须始终可用，否则技能激活期间无法装新技能
+  'install_skill',
 ]);
 
 /** 同类工具归并：技能写了 Edit，应该同时涵盖 apply_patch（多文件编辑） */

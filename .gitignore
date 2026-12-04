@@ -68,6 +68,9 @@ app-data/
 .workbuddy/
 .build-archive/
 release_build/
+release_build_*/
+release_v*/
+dist-verify-*/
 release-asar-test/
 .pack-launch-test/
 Android Studio Setup/

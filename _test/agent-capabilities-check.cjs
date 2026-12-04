@@ -33,7 +33,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const names = defs.map(d => d.name);
 
   console.log('— 工具清单 —');
-  ok('工具数 = 23', defs.length === 23, String(defs.length));
+  ok('工具数 = 25', defs.length === 25, String(defs.length));
+  ok('含 memory 工具', defs.some((d) => d.name === 'memory'), defs.map((d) => d.name).includes('memory') ? 'memory' : '缺失');
+  ok('含 install_skill 工具', defs.some((d) => d.name === 'install_skill'), defs.map((d) => d.name).includes('install_skill') ? 'install_skill' : '缺失');
   for (const n of ['start_process', 'read_process_output', 'kill_process', 'list_processes', 'web_fetch', 'web_search', 'run_diagnostics', 'apply_patch', 'list_skills', 'use_skill']) {
     ok(`有 ${n}`, names.includes(n));
   }

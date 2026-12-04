@@ -30,7 +30,7 @@ export function AboutPanel() {
           小小榆
         </Title>
         <Space style={{ marginTop: 6 }}>
-          <Tag color="blue" style={{ borderRadius: 8, fontSize: 12 }}>v3.0.0</Tag>
+          <Tag color="blue" style={{ borderRadius: 8, fontSize: 12 }}>v{__APP_VERSION__}</Tag>
           <Tag color="purple" style={{ borderRadius: 8, fontSize: 12 }}>Windows · macOS</Tag>
         </Space>
       </div>
@@ -41,7 +41,7 @@ export function AboutPanel() {
         contentStyle={{ fontSize: 13 }}
         style={{ borderRadius: 12, overflow: 'hidden' }}>
         <Descriptions.Item label="应用名称">小小榆</Descriptions.Item>
-        <Descriptions.Item label="版本号">v3.0.0</Descriptions.Item>
+        <Descriptions.Item label="版本号">v{__APP_VERSION__}</Descriptions.Item>
         <Descriptions.Item label="技术栈">Electron 33 + React 18 + Ant Design 5 + TypeScript</Descriptions.Item>
         <Descriptions.Item label="支持平台">Windows 10/11 · macOS 13+</Descriptions.Item>
         <Descriptions.Item label="数据存储">SQLite 本地加密存储</Descriptions.Item>

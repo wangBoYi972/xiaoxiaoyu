@@ -133,6 +133,8 @@ export function registerMcpTools(
     requestConfirm?: (title: string, detail: string) => Promise<boolean>;
     /** 当前生效的技能授权：严格模式下未声明的 MCP 工具应被拒绝 */
     getActiveSkill?: () => SkillGrant | null;
+    /** 计划模式闸门：返回 false 时拒绝所有 MCP 工具（批准 plan 后解锁） */
+    planGate?: () => boolean;
   } = {},
 ): McpRegistrationSummary {
   const tools = registry.getAllTools();
@@ -156,6 +158,10 @@ export function registerMcpTools(
       liveServerName ? { serverName: liveServerName } : undefined,
     );
     if (!scope.allowed) return { success: false, output: scope.reason || '当前技能授权范围不允许该操作' };
+
+    if (opts.planGate && !opts.planGate()) {
+      return { success: false, output: '计划模式：MCP 工具暂不可用。先完成只读调研并调用 plan 提交计划，用户批准后再执行。' };
+    }
 
     const allowed = await confirmThenCall(
       `调用 MCP 工具 ${toolName}`,
