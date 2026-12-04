@@ -163,6 +163,28 @@ export function registerFileHandlers(): void {
     }
   });
 
+  // 创建目录（资源管理器右键「新建文件夹」）
+  ipcMain.handle('file:mkdir', async (_event, dirPath: string) => {
+    try {
+      const resolved = path.resolve(dirPath);
+
+      if (!isInWorkspace(resolved)) {
+        throw new Error('只能在工作区内创建目录');
+      }
+
+      if (!isPathSafe(dirPath)) {
+        throw new Error('目录路径不安全');
+      }
+
+      await fs.mkdir(resolved, { recursive: true });
+      logger.info(`目录已创建: ${resolved}`);
+      return { success: true, path: resolved };
+    } catch (error: any) {
+      logger.error('创建目录失败:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   // 列出目录内容
   ipcMain.handle('file:list-dir', async (_event, dirPath: string) => {
     try {
@@ -272,6 +294,7 @@ export function registerFileHandlers(): void {
         const status = execSync(`git status --porcelain "${resolved}"`, {
           cwd: gitDir,
           encoding: 'utf-8',
+          windowsHide: true,
         }).trim();
 
         let gitStatus: 'modified' | 'added' | 'deleted' | 'untracked' | null = null;
@@ -307,6 +330,7 @@ export function registerFileHandlers(): void {
         const diff = execSync(`git diff "${resolved}"`, {
           cwd: gitDir,
           encoding: 'utf-8',
+          windowsHide: true,
         });
 
         return { success: true, diff };

@@ -7,6 +7,8 @@ interface MessageListProps {
   isStreaming: boolean;
   onCopy?: (text: string) => void;
   onRegenerate?: (msg: ChatMessage) => void;
+  /** 编辑用户消息并重发（上层负责截断消息与回填输入框） */
+  onEditUser?: (msg: ChatMessage, index: number) => void;
   onPermissionRespond?: (id: string, d: 'allow' | 'deny', always?: boolean) => void;
 }
 
@@ -23,6 +25,7 @@ export function MessageList({
   isStreaming,
   onCopy,
   onRegenerate,
+  onEditUser,
   onPermissionRespond,
 }: MessageListProps) {
   const [visibleCount, setVisibleCount] = useState(MAX_RENDERED);
@@ -62,6 +65,7 @@ export function MessageList({
         message={view}
         onCopy={onCopy}
         onRegenerate={isLast ? () => onRegenerate?.(msg) : undefined}
+        onEdit={msg.role === 'user' && !isStreaming && onEditUser ? (text) => onEditUser(msg, index) : undefined}
         onPermissionRespond={onPermissionRespond}
       />
     );
@@ -79,7 +83,7 @@ export function MessageList({
           加载更早的 {Math.min(hidden, PAGE_SIZE)} 条消息（共 {hidden} 条未显示）
         </button>
       )}
-      {visible.map((msg, i) => render(msg, i, i === visible.length - 1))}
+      {visible.map((msg, i) => render(msg, hidden + i, i === visible.length - 1))}
     </div>
   );
 }

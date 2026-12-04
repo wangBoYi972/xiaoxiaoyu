@@ -1,13 +1,16 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { message } from 'antd';
+import { ArrowDownOutlined } from '@ant-design/icons';
 import api from '../../../api';
 import { useChatStore, type ChatMessage } from '../../stores/chat-store';
+import { useConversationStore } from '../../stores/conversation-store';
 import { useWorkspaceStore } from '../../stores/workspace-store';
 import { respondPermission } from '../../agent-bridge';
 import { MessageList } from './MessageList';
 import { InputArea } from './InputArea';
 import { ComposerHeader } from './ComposerHeader';
 import { AgentOrchestrationPanel } from './AgentOrchestrationPanel';
+import { buildConversationMarkdown, exportFileName } from './export-conversation';
 
 interface ChatViewProps {
   /** 常驻「对话」标签页在首条消息发出前还没有会话 id，允许为空 */
@@ -21,6 +24,14 @@ function parseStored<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
   try { return JSON.parse(raw) as T; } catch { return fallback; }
 }
+
+/** 空会话时展示的建议提示词，点击回填输入框（不直接发送，给用户修改余地） */
+const EMPTY_SUGGESTIONS = [
+  '梳理这个项目的整体架构与模块职责',
+  '检查代码里有哪些潜在 bug 和安全隐患',
+  '给项目加一个实用的新功能',
+  '跑一遍测试并修复失败项',
+];
 
 export default function ChatView({ conversationId, layout = 'default' }: ChatViewProps) {
   const { messages, isStreaming, setConversationId, clearMessages, loadMessages } = useChatStore();
@@ -62,19 +73,75 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
     return () => { cancelled = true; };
   }, [conversationId, setConversationId, clearMessages, loadMessages]);
 
+  /* ---------- 智能滚动 ----------
+     用户在底部附近（<120px）时跟随流式输出自动滚动；
+     往上翻阅历史时不打断（旧实现每次内容变化都强拉到底，正在看历史会被拽回来）。
+     距底超过阈值时显示「回到底部」浮动按钮。 */
+  const atBottomRef = useRef(true);
+  const forceScrollRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+
+  const handleChatScroll = useCallback(() => {
+    const el = messageListRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distance < 120;
+    atBottomRef.current = near;
+    setShowJump(!near);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = messageListRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    atBottomRef.current = true;
+    setShowJump(false);
+  }, []);
+
+  // 切换会话后必须回到最底部（loadMessages 会整体替换消息数组）
+  useEffect(() => { forceScrollRef.current = true; }, [conversationId]);
+
   useEffect(() => {
-    if (messageListRef.current) {
-      requestAnimationFrame(() => {
-        if (messageListRef.current) {
-          messageListRef.current.scrollTop = messageListRef.current.scrollHeight;
-        }
-      });
-    }
-  }, [messages.length, isStreaming ? messages[messages.length - 1]?.content?.length : null]);
+    const last = messages[messages.length - 1];
+    // 新的用户消息出现 → 无条件滚到底（用户主动发言意味着想看最新回复）
+    const force = forceScrollRef.current || last?.role === 'user';
+    forceScrollRef.current = false;
+    if (!atBottomRef.current && !force) return;
+    requestAnimationFrame(() => scrollToBottom(false));
+  }, [messages.length, isStreaming ? messages[messages.length - 1]?.content?.length : null, scrollToBottom]);
+
+  /** 导出当前会话为 Markdown 文件 */
+  const handleExport = () => {
+    const msgs = useChatStore.getState().messages;
+    if (!msgs.length) { void message.info('当前会话还没有内容'); return; }
+    const conv = useConversationStore.getState().conversations.find((c) => c.id === conversationId);
+    const title = conv?.title || '对话';
+    const md = buildConversationMarkdown(title, msgs);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = exportFileName(title);
+    a.click();
+    URL.revokeObjectURL(url);
+    void message.success('已导出 Markdown');
+  };
+
+  /** 编辑用户消息并重发：撤回该消息及其后的全部消息（内存 + 数据库），内容回填输入框 */
+  const handleEditUser = async (msg: ChatMessage, index: number) => {
+    if (isStreaming) return;
+    const store = useChatStore.getState();
+    if (store.messages[index]?.id !== msg.id) return;
+    const removed = store.messages.slice(index);
+    useChatStore.setState({ messages: store.messages.slice(0, index) });
+    // 数据库逐条删除（失败静默：内存为准，重开该会话可能残留旧消息）
+    await Promise.allSettled(removed.map((m) => api.deleteMessage(m.id).catch(() => {})));
+    window.dispatchEvent(new CustomEvent('chat:prefill', { detail: msg.content }));
+  };
 
   return (
     <div className={`chat-root ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
-      <div ref={messageListRef} className="chat-scroll g-scroll">
+      <div ref={messageListRef} className="chat-scroll g-scroll" onScroll={handleChatScroll}>
         <AgentOrchestrationPanel />
         {/* 空会话居中欢迎 */}
         {!messages.length && layout !== 'agent' && (
@@ -84,6 +151,16 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
               在{' '}
               <span className="chat-empty-project">{projectName || '当前目录'}</span>{' '}
               里想构建什么？
+            </div>
+            <div className="chat-empty-tips">
+              {EMPTY_SUGGESTIONS.map((tip) => (
+                <button
+                  key={tip}
+                  type="button"
+                  className="chat-empty-tip"
+                  onClick={() => window.dispatchEvent(new CustomEvent('chat:prefill', { detail: tip }))}
+                >{tip}</button>
+              ))}
             </div>
           </div>
         )}
@@ -96,6 +173,7 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
           messages={messages}
           isStreaming={isStreaming}
           onPermissionRespond={respondPermission}
+          onEditUser={(msg, index) => void handleEditUser(msg, index)}
           onRegenerate={async () => {
             if (isStreaming) return;
             const current = useChatStore.getState().messages;
@@ -112,7 +190,19 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
 
       {/* 底部输入区 */}
       <div className="chat-composer-wrap">
-        <ComposerHeader />
+        {/* 距底较远时浮出：绝对定位在输入区上沿右侧，不占布局空间 */}
+        {showJump && (
+          <button
+            type="button"
+            className="chat-jump-btn"
+            onClick={() => scrollToBottom()}
+            title="回到底部"
+          >
+            <ArrowDownOutlined />
+            {isStreaming && <span className="chat-jump-dot" />}
+          </button>
+        )}
+        <ComposerHeader onExport={handleExport} />
         <InputArea />
       </div>
     </div>

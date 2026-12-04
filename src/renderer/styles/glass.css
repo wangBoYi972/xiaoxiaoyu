@@ -3058,3 +3058,124 @@
   background: var(--code-bg, transparent);
   border-radius: 6px;
 }
+
+/* ============================================================
+   增补：智能滚动按钮 / 空状态建议 / Slash 命令菜单
+   （2026-12-04，玻璃设计系统，双主题走 CSS 变量）
+   ============================================================ */
+
+/* ---------- 回到底部按钮：绝对定位在输入区上沿右侧 ---------- */
+.chat-composer-wrap { position: relative; }
+.chat-jump-btn {
+  position: absolute;
+  top: -44px;
+  right: 18px;
+  z-index: 20;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--g-stroke);
+  background: var(--g-panel-strong);
+  color: var(--text-secondary);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  animation: fadeUp 0.22s var(--ease);
+  transition: transform 0.18s var(--ease), color 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+.chat-jump-btn:hover {
+  color: var(--accent, #4f7cff);
+  border-color: var(--accent, #4f7cff);
+  transform: translateY(2px);
+}
+.chat-jump-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4f7cff;
+  box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.25);
+  animation: jumpDotPulse 1.4s ease-in-out infinite;
+}
+@keyframes jumpDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.6; }
+}
+
+/* ---------- 空状态建议 chips ---------- */
+.chat-empty-tips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  max-width: 560px;
+  margin: 20px auto 0;
+  animation: fadeUp 0.4s 0.12s var(--ease) both;
+}
+.chat-empty-tip {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--g-stroke);
+  background: var(--g-panel-light, rgba(127, 127, 127, 0.12));
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.18s var(--ease), border-color 0.18s var(--ease),
+    background 0.18s var(--ease), transform 0.18s var(--ease);
+}
+.chat-empty-tip:hover {
+  color: var(--accent, #4f7cff);
+  border-color: var(--accent, #4f7cff);
+  background: var(--g-panel);
+  transform: translateY(-1px);
+}
+.chat-empty-tip:active { transform: translateY(0); }
+
+/* ---------- Slash 命令菜单（composer 内顶部，随内容流布局） ---------- */
+.slash-menu {
+  margin: 6px 6px 0;
+  padding: 4px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--g-stroke);
+  background: var(--g-panel-strong);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.18);
+  animation: fadeUp 0.16s var(--ease);
+}
+.slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s var(--ease);
+}
+.slash-item.active { background: var(--g-panel-light, rgba(127, 127, 127, 0.12)); }
+.slash-cmd {
+  flex-shrink: 0;
+  font-family: var(--font-mono, 'SFMono-Regular', Consolas, monospace);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent, #4f7cff);
+}
+.slash-desc {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

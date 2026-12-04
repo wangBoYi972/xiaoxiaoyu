@@ -25,6 +25,8 @@ export interface Tab {
   icon?: string;
   /** 常驻标签（工作区的「对话」页）：不可关闭，切走后能随时切回来 */
   pinned?: boolean;
+  /** 打开时定位到该行（全局搜索命中跳转）；FileEditor 会在行变化时 reveal */
+  line?: number;
 
   /* ---------- type: 'diff' 专用 ----------
      由 Agent 提出改动时填充，交给 FileDiffView 并排展示。
@@ -71,6 +73,10 @@ interface WorkspaceState {
 
   // 标签页操作
   addTab: (tab: Tab) => void;
+  /** 重新打开最近关闭的文件标签（Ctrl+Shift+T）；返回是否成功 */
+  reopenClosedTab: () => Promise<boolean>;
+  /** 最近关闭的文件标签（最多 10 个，按关闭顺序） */
+  closedFileTabs: Tab[];
   removeTab: (tabId: string) => void;
   setActiveTab: (tabId: string) => void;
   updateTab: (tabId: string, updates: Partial<Tab>) => void;
@@ -106,6 +112,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   rightPanelWidth: 320,
   expandedDirs: new Set(),
   loadedDirs: new Set(),
+  closedFileTabs: [],
 
   // Workspace actions
   setWorkspace: (workspace) => {
@@ -118,6 +125,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         openFiles: new Map(),
         expandedDirs: new Set(),
         loadedDirs: new Set(),
+        closedFileTabs: [],
       });
       return;
     }
@@ -144,6 +152,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       openFiles: new Map(),
       expandedDirs: new Set(),
       loadedDirs: new Set(),
+      closedFileTabs: [],
     });
 
     // 记住本次项目（启动时恢复用）；所有打开目录的入口都汇聚到这里，保证一致
@@ -180,6 +189,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const index = tabs.findIndex(t => t.id === tabId);
     if (index === -1) return;
 
+    const closed = tabs[index];
     const newTabs = tabs.filter(t => t.id !== tabId);
     let newActiveId = activeTabId;
 
@@ -191,7 +201,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
 
-    set({ tabs: newTabs, activeTabId: newActiveId });
+    // 文件标签进「重新打开」栈（同路径只留最新一次，上限 10）
+    let closedFileTabs = get().closedFileTabs;
+    if (closed.type === 'file' && closed.filePath) {
+      closedFileTabs = closedFileTabs
+        .filter((t) => t.filePath !== closed.filePath)
+        .concat([closed])
+        .slice(-10);
+    }
+
+    set({ tabs: newTabs, activeTabId: newActiveId, closedFileTabs });
+  },
+
+  reopenClosedTab: async () => {
+    const { closedFileTabs, addTab } = get();
+    const last = closedFileTabs[closedFileTabs.length - 1];
+    if (!last?.filePath) return false;
+    set({ closedFileTabs: closedFileTabs.slice(0, -1) });
+    try {
+      const result = await window.electronAPI.file.readText(last.filePath);
+      if (!result.success) return false;
+      addTab({
+        id: tabId(),
+        type: 'file',
+        title: last.title,
+        filePath: last.filePath,
+        content: result.content || '',
+        line: last.line,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   setActiveTab: (tabId) => set({ activeTabId: tabId }),

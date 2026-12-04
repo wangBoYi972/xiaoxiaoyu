@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckOutlined, CopyOutlined, ReloadOutlined } from '@ant-design/icons';
+import { CheckOutlined, CopyOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import ThinkingBlock from './ThinkingBlock';
 import ToolCallBlock, { type ToolCallInfo } from './ToolCallBlock';
@@ -34,6 +34,8 @@ interface Props {
   message: ChatMessageView;
   onCopy?: (text: string) => void;
   onRegenerate?: () => void;
+  /** 编辑这条用户消息并重发（上层负责截断与回填输入框） */
+  onEdit?: (text: string) => void;
   onPermissionRespond?: (id: string, d: 'allow' | 'deny', always?: boolean) => void;
 }
 
@@ -45,7 +47,7 @@ const fmtTime = (ts?: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onPermissionRespond }) => {
+const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit, onPermissionRespond }) => {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === 'user';
 
@@ -152,6 +154,11 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onPermi
           <button className="msg-act" onClick={handleCopy} title="复制">
             {copied ? <CheckOutlined /> : <CopyOutlined />} {copied ? '已复制' : '复制'}
           </button>
+          {isUser && onEdit && !message.streaming && (
+            <button className="msg-act" onClick={() => onEdit(message.content)} title="编辑并重发（之后的消息会被撤回）">
+              <EditOutlined /> 编辑
+            </button>
+          )}
           {!isUser && onRegenerate && (
             <button className="msg-act" onClick={onRegenerate} title="重新生成">
               <ReloadOutlined /> 重试

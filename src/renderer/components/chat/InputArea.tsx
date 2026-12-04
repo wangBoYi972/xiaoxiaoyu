@@ -10,6 +10,7 @@ import {
   RocketOutlined,
   CloseOutlined,
   DownOutlined,
+  FileDoneOutlined,
 } from '@ant-design/icons';
 import { useChatStore, ImageAttachment } from '../../stores/chat-store';
 import { useModelStore } from '../../stores/model-store';
@@ -19,6 +20,7 @@ import { useRunnerStore } from '../../stores/runner-store';
 import { readEditorSelection } from '../../editor/editor-registry';
 import type { FileNode } from '../../stores/workspace-store';
 import { handleToolCall, handleToolResult, subscribeAgentConfirm, appendTextDelta, appendThinkingDelta } from '../../agent-bridge';
+import { buildConversationMarkdown, exportFileName } from './export-conversation';
 
 // Node 20+/Chromium 原生 UUID（替代 uuid 包，规避 GHSA-w5hq-g745-h8pq）
 const uuidv4 = (): string => crypto.randomUUID();
@@ -45,12 +47,22 @@ const FALLBACK_SKILLS: SkillItem[] = [
   { id: 'creative', name: '创意灵感', description: '头脑风暴、故事创作、创新思维', icon: '💡', category: 'creative', systemPrompt: '你是一位创意顾问。请从多个不同角度提出具体、新颖且可落地的创意，并说明各方案适用的场景。', version: '1.0' },
 ];
 
+/** Slash 快捷命令：输入 / 开头时在输入框上方弹出，Enter 或点击直接执行（不会发给模型） */
+const SLASH_COMMANDS: Array<{ cmd: string; desc: string }> = [
+  { cmd: '/clear', desc: '删除并清空当前会话的全部消息' },
+  { cmd: '/new', desc: '开启新会话（发送首条消息时自动创建）' },
+  { cmd: '/export', desc: '导出当前会话为 Markdown 文件' },
+  { cmd: '/help', desc: '查看可用命令' },
+];
+
 export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Promise<string | undefined> }) {
   const [input, setInput] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [temperature, setTemperature] = useState(0.7);
   const [showParams, setShowParams] = useState(false);
   const [agentMode, setAgentMode] = useState(true);
+  /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
+  const [planMode, setPlanMode] = useState(false);
   const [masterOpen, setMasterOpen] = useState(false);
   const [skills, setSkills] = useState<SkillItem[]>(FALLBACK_SKILLS);
   const [selectedSkillId, setSelectedSkillId] = useState('coder');
@@ -102,6 +114,25 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     setImages((p) => [...p, ...imgs]);
   };
 
+  /** Ctrl+V 粘贴剪贴板截图：有图片项时拦截粘贴事件，转为 base64 附件 */
+  const handlePasteImage = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imgItem = Array.from(items).find((it) => it.type.startsWith('image/'));
+    if (!imgItem) return; // 纯文本粘贴走默认行为
+    e.preventDefault();
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    const data = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.readAsDataURL(file);
+    });
+    if (!data) return;
+    setImages((p) => [...p, { data, mimeType: imgItem.type, name: file.name || `截图.${imgItem.type.split('/')[1] || 'png'}` }]);
+    void message.success('已添加剪贴板图片');
+  };
+
   const restoreRegenerate = (assistantMsgId: string) => {
     const backup = useChatStore.getState().clearRegenerateBackup();
     if (!backup?.length) return;
@@ -110,6 +141,55 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     }));
   };
 
+  /** 执行 slash 命令；返回 true 表示已处理（不再发给模型） */
+  const runSlashCommand = useCallback(async (raw: string): Promise<boolean> => {
+    const cmd = raw.split(/\s+/)[0].toLowerCase();
+    const store = useChatStore.getState();
+    switch (cmd) {
+      case '/clear': {
+        // 真删：逐条删除数据库里的消息（失败静默），再清空内存视图
+        const ids = store.messages.map((m) => m.id);
+        await Promise.allSettled(ids.map((id) => api.deleteMessage(id).catch(() => {})));
+        store.clearMessages();
+        void message.success('已清空当前会话的全部消息');
+        return true;
+      }
+      case '/new': {
+        store.clearMessages();
+        store.setConversationId(null);
+        void message.success('已开启新会话');
+        return true;
+      }
+      case '/export': {
+        const msgs = useChatStore.getState().messages;
+        if (!msgs.length) { void message.info('当前会话还没有内容'); return true; }
+        const conv = useConversationStore.getState().conversations.find((c) => c.id === store.conversationId);
+        const title = conv?.title || '对话';
+        const md = buildConversationMarkdown(title, msgs);
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = exportFileName(title);
+        a.click();
+        URL.revokeObjectURL(url);
+        void message.success('已导出 Markdown');
+        return true;
+      }
+      case '/help': {
+        store.addMessage({
+          id: uuidv4(),
+          role: 'system',
+          content: `可用命令：\n${SLASH_COMMANDS.map((c) => `${c.cmd} — ${c.desc}`).join('\n')}`,
+          createdAt: Math.floor(Date.now() / 1000),
+        });
+        return true;
+      }
+      default:
+        return false;
+    }
+  }, []);
+
   /** 发起一次聊天请求（用于手动输入、快捷启动项目等） */
   const sendText = useCallback(async (text: string, mode?: 'reuse') => {
     const reuse = mode === 'reuse';
@@ -117,6 +197,12 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     if (isStreaming) return;
     if (!reuse && !text.trim() && !images.length) return;
     if (reuse && currentMessages[currentMessages.length - 1]?.role !== 'user') return;
+
+    // slash 命令：/ 开头的已知命令本地执行，不进入对话流
+    if (!reuse && text.trim().startsWith('/')) {
+      const handled = await runSlashCommand(text.trim());
+      if (handled) { setInput(''); return; }
+    }
 
     let finalText = text.trim() || '请描述这张图片';
     if (mentions.length && window.electronAPI?.file?.readText) {
@@ -238,7 +324,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
       const workspacePath = useWorkspaceStore.getState().workspace?.path;
       const inAgentWindow = window.location.hash.includes('/agent');
-      const effectiveAgentMode = (inAgentWindow || (agentMode && selectedSkill.id === 'coder')) && !!activeModelId && !!workspacePath && !!isElectron;
+      // 未打开项目也允许 Agent：主进程会把沙箱根回退到用户主目录（桌面/下载/文档都在其下）
+      // Agent 不再和「代码大师」技能绑定：开关开着就一直可用（任何技能下模型都能用工具干活）
+      const effectiveAgentMode = (inAgentWindow || agentMode) && !!activeModelId && !!isElectron;
 
 
       await api.sendChatMessage({
@@ -251,6 +339,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
         conversationId: convId,
         skipUserPersist: reuse,
         agentMode: effectiveAgentMode,
+        planMode: effectiveAgentMode && planMode,
         workspacePath: effectiveAgentMode ? workspacePath : undefined,
       });
       cleanupAll();
@@ -260,7 +349,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       setStreaming(false);
       cleanupAll();
     }
-  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, temperature, onFirstSend, agentMode, selectedSkill]);
+  }, [input, images, isStreaming, messages, conversationId, activeProviderId, activeModelId, temperature, onFirstSend, agentMode, planMode, selectedSkill, runSlashCommand]);
 
   const handleSend = useCallback(() => {
     sendText(input);
@@ -347,6 +436,63 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
   const [remoteMentions, setRemoteMentions] = useState<Array<{ kind: 'file' | 'symbol'; path: string; line?: number; label: string }>>([]);
   const mentionQuery = input.match(/@([\w./\\-]*)$/)?.[1] ?? null;
+  // 键盘导航：弹层打开时 ↑↓ 移动高亮、Enter 选中而不是发送、Esc 关闭
+  const mentionHits = workspace && mentionQuery !== null
+    ? (remoteMentions.length > 0
+      ? remoteMentions
+      : flattenFiles(workspace.fileTree)
+        .filter((filePath) => filePath.toLowerCase().includes(mentionQuery.toLowerCase()))
+        .slice(0, 8)
+        .map((filePath) => ({ kind: 'file' as const, path: filePath, label: filePath })))
+    : [];
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionOpen = mentionHits.length > 0;
+  useEffect(() => { setMentionIndex(0); }, [mentionQuery, remoteMentions.length]);
+
+  /* ---- Slash 命令菜单：输入以 / 开头且不是 @ 提及时弹出 ---- */
+  const [slashIndex, setSlashIndex] = useState(0);
+  const slashQuery = input.startsWith('/') && !input.includes(' ') ? input.slice(1).toLowerCase() : null;
+  const slashHits = slashQuery !== null
+    ? SLASH_COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashQuery) || c.desc.includes(slashQuery))
+    : [];
+  const slashOpen = slashHits.length > 0 && !mentionOpen && !isStreaming;
+  useEffect(() => { setSlashIndex(0); }, [slashQuery]);
+  const pickSlash = useCallback((command: string) => {
+    setInput('');
+    void runSlashCommand(command);
+    textAreaRef.current?.focus();
+  }, [runSlashCommand]);
+
+  // 空状态建议点击 / 右键「发送给 Agent」 → 回填输入框或追加文件提及
+  // detail 可以是纯文本，也可以是 { text?, mention? }（mention 进 @ 提及列表，发送时自动读文件注入）
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const detail = (e as CustomEvent<string | { text?: string; mention?: string }>).detail;
+      if (typeof detail === 'string') {
+        if (!detail) return;
+        setInput((prev) => (prev ? `${prev}\n${detail}` : detail));
+        textAreaRef.current?.focus();
+        return;
+      }
+      const mention = typeof detail === 'object' && detail ? detail.mention : undefined;
+      const text = typeof detail === 'object' && detail ? detail.text : undefined;
+      if (mention) {
+        setMentions((prev) => (prev.includes(mention) ? prev : [...prev, mention]));
+      }
+      if (text) {
+        setInput((prev) => (prev ? `${prev}\n${text}` : text));
+      }
+      textAreaRef.current?.focus();
+    };
+    window.addEventListener('chat:prefill', onPrefill);
+    return () => window.removeEventListener('chat:prefill', onPrefill);
+  }, []);
+
+  const pickMention = useCallback((hit: { kind: 'file' | 'symbol'; path: string; label: string }) => {
+    setMentions((prev) => prev.includes(hit.path) ? prev : [...prev, hit.path]);
+    setInput((prev) => prev.replace(/@[\w./\\-]*$/, `@${hit.label} `));
+    textAreaRef.current?.focus();
+  }, []);
   useEffect(() => {
     if (!workspace || !mentionQuery || mentionQuery.length < 1 || !window.electronAPI?.searchMentions) {
       setRemoteMentions([]);
@@ -360,10 +506,6 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     }, 180);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [workspace, mentionQuery]);
-
-  const mentionFiles = mentionQuery === null || !workspace ? [] : flattenFiles(workspace.fileTree)
-    .filter((filePath) => filePath.toLowerCase().includes(mentionQuery.toLowerCase()))
-    .slice(0, 8);
 
   return (
     <div style={{ width: '100%' }}>
@@ -405,19 +547,32 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
       {/* 玻璃输入容器 */}
       <div className="composer">
-        {workspace && mentionQuery !== null && (remoteMentions.length > 0 || mentionFiles.length > 0) && (
+        {slashOpen && (
+          <div className="slash-menu g-scroll">
+            {slashHits.map((c, i) => (
+              <button
+                key={c.cmd}
+                type="button"
+                className={`slash-item${i === slashIndex ? ' active' : ''}`}
+                onMouseEnter={() => setSlashIndex(i)}
+                onClick={() => pickSlash(c.cmd)}
+              >
+                <span className="slash-cmd">{c.cmd}</span>
+                <span className="slash-desc">{c.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {mentionOpen && (
           <div className="g-scroll" style={{ maxHeight: 180, overflow: 'auto', padding: '6px 8px' }}>
-            {(remoteMentions.length > 0 ? remoteMentions : mentionFiles.map((filePath) => ({ kind: 'file' as const, path: filePath, label: filePath }))).map((hit) => (
+            {mentionHits.map((hit, i) => (
               <button
                 key={`${hit.kind}:${hit.label}`}
                 type="button"
-                className="g-chip"
+                className={`g-chip${i === mentionIndex ? ' primary' : ''}`}
                 style={{ display: 'block', marginBottom: 4 }}
-                onClick={() => {
-                  setMentions((prev) => prev.includes(hit.path) ? prev : [...prev, hit.path]);
-                  const insert = hit.kind === 'symbol' ? `@${hit.label} ` : `@${hit.label} `;
-                  setInput((prev) => prev.replace(/@[\w./\\-]*$/, insert));
-                }}
+                onMouseEnter={() => setMentionIndex(i)}
+                onClick={() => pickMention(hit)}
               >{hit.kind === 'symbol' ? '符号 ' : '文件 '}{hit.label}</button>
             ))}
           </div>
@@ -432,7 +587,53 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             el.style.height = 'auto';
             el.style.height = Math.min(el.scrollHeight, 220) + 'px';
           }}
+          onPaste={handlePasteImage}
           onKeyDown={(e) => {
+            if (slashOpen) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSlashIndex((i) => (i + 1) % slashHits.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSlashIndex((i) => (i - 1 + slashHits.length) % slashHits.length);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                pickSlash(slashHits[slashIndex].cmd);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setInput('');
+                return;
+              }
+            }
+            if (mentionOpen) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMentionIndex((i) => (i + 1) % mentionHits.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMentionIndex((i) => (i - 1 + mentionHits.length) % mentionHits.length);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                pickMention(mentionHits[mentionIndex]);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                // 在 @ 后面补个空格让弹层关闭
+                setInput((prev) => prev.replace(/@[\w./\\-]*$/, (m) => `${m} `));
+                return;
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               handleSend();
@@ -480,6 +681,20 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             <button className="g-chip" onClick={() => sendText('上一次回复中断了，请从断点继续完成，不要重复已经给出的内容。')}>继续</button>
           )}
 
+          {/* 计划模式：Agent 先只读调研并提交计划，批准后才执行 */}
+          {agentMode && (
+            <Tooltip title={planMode ? '计划模式已开启：Agent 先只读调研并提交计划，你批准后才开始执行' : '开启计划模式：先让 Agent 调研出方案，批准后再动手，防止上来就乱改'}>
+              <button
+                className={`g-chip composer-mode-chip${planMode ? ' active' : ''}`}
+                onClick={() => setPlanMode((v) => !v)}
+                title="计划模式"
+              >
+                <FileDoneOutlined />
+                <span>计划</span>
+              </button>
+            </Tooltip>
+          )}
+
           {/* 代码大师 / Agent 模式：IDE 风格下拉菜单 */}
           <Dropdown
             trigger={['click']}
@@ -508,7 +723,6 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
                 const skill = skills.find((item) => item.id === key);
                 if (skill) {
                   setSelectedSkillId(skill.id);
-                  if (skill.id !== 'coder') setAgentMode(false);
                 }
               },
             }}
@@ -516,9 +730,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
               <div className="master-menu">
                 <div className="master-menu-title"><CodeOutlined /> 选择技能</div>
                 {menu}
-                {selectedSkill.id === 'coder' && (
+                {(
                   <div className="master-menu-agent-toggle" onClick={(event) => event.stopPropagation()}>
-                    <span>代码协作</span>
+                    <span>代码协作（Agent 工具）</span>
                     <Switch size="small" checked={agentMode} onChange={setAgentMode} />
                   </div>
                 )}
@@ -529,9 +743,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
                       <span className="master-menu-path" title={workspace.path}>{workspace.name || workspace.path}</span>
                     </>
                   ) : (
-                    <span className="master-menu-path muted">未选择项目目录</span>
+                    <span className="master-menu-path muted" title="未打开项目时，Agent 以你的用户主目录为根（可操作桌面、下载、文档等），写文件会弹确认">未打开项目 · 将以用户目录为根</span>
                   )}
-                  <span className={`master-menu-state ${selectedSkill.id === 'coder' && agentMode && workspace ? 'on' : ''}`}>
+                  <span className={`master-menu-state ${agentMode ? 'on' : ''}`}>
                     {selectedSkill.name}
                   </span>
                 </div>
@@ -539,12 +753,12 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             )}
           >
             <button
-              className={`g-chip composer-mode-chip has-caret ${agentMode && workspace ? 'active' : ''}`}
+              className={`g-chip composer-mode-chip has-caret ${agentMode ? 'active' : ''}`}
               title="代码大师菜单"
             >
               <CodeOutlined />
               <span>{selectedSkill.name}</span>
-              {workspace && selectedSkill.id === 'coder' && <span className={`chip-state-dot ${agentMode ? 'on' : ''}`} />}
+              {<span className={`chip-state-dot ${agentMode ? 'on' : ''}`} />}
               <DownOutlined className="chip-caret" />
             </button>
           </Dropdown>

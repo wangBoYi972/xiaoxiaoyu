@@ -6,9 +6,109 @@
   <meta name="theme-color" content="#1677ff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>小小榆 v3.0.0 - 深海 AI 智能助手</title>
+  <title>小小榆 v3.3.3 - 深海 AI 智能助手</title>
+  <style>
+    /* ---------- 启动动画 ----------
+       内联在 <head> 里，在 React bundle 下载/解析期间就能渲染第一帧，
+       消除窗口打开到界面出现之间的白屏。React 挂载后派发 app-ready 事件淡出。 */
+    #boot-splash {
+      position: fixed; inset: 0; z-index: 99999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 20px;
+      background: linear-gradient(165deg, #0b0e16 0%, #101626 55%, #14203a 100%);
+      transition: opacity 0.5s ease;
+      font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+      user-select: none; -webkit-user-select: none;
+    }
+    #boot-splash.hide { opacity: 0; pointer-events: none; }
+    .boot-logo-wrap { position: relative; width: 88px; height: 88px; }
+    .boot-logo {
+      position: absolute; inset: 8px;
+      border-radius: 22px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 34px; color: #fff; font-weight: 600;
+      background: linear-gradient(135deg, #4f7cff 0%, #7c9dff 100%);
+      box-shadow: 0 10px 36px rgba(79, 124, 255, 0.45);
+      animation: bootPop 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.35) both;
+    }
+    .boot-ring {
+      position: absolute; inset: 0;
+      border-radius: 50%;
+      border: 1.5px solid rgba(124, 157, 255, 0.55);
+      animation: bootRing 2.2s ease-out infinite;
+    }
+    .boot-ring.r2 { animation-delay: 1.1s; }
+    .boot-name {
+      color: rgba(231, 235, 243, 0.92);
+      font-size: 15px; letter-spacing: 6px; text-indent: 6px;
+      animation: bootFadeUp 0.7s 0.18s ease both;
+    }
+    .boot-sub {
+      color: rgba(231, 235, 243, 0.38);
+      font-size: 11px; letter-spacing: 2px;
+      animation: bootFadeUp 0.7s 0.3s ease both;
+    }
+    .boot-bar {
+      width: 168px; height: 3px; border-radius: 2px;
+      background: rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+      animation: bootFadeUp 0.7s 0.4s ease both;
+    }
+    .boot-bar::after {
+      content: ''; display: block; height: 100%; width: 42%;
+      border-radius: 2px;
+      background: linear-gradient(90deg, rgba(79,124,255,0), #4f7cff 45%, #7c9dff 55%, rgba(124,157,255,0));
+      animation: bootSlide 1.15s ease-in-out infinite;
+    }
+    @keyframes bootPop {
+      from { opacity: 0; transform: scale(0.6); }
+      to   { opacity: 1; transform: scale(1); }
+    }
+    @keyframes bootRing {
+      0%   { transform: scale(0.72); opacity: 0.9; }
+      70%  { transform: scale(1.18); opacity: 0; }
+      100% { transform: scale(1.18); opacity: 0; }
+    }
+    @keyframes bootFadeUp {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes bootSlide {
+      0%   { transform: translateX(-110%); }
+      100% { transform: translateX(330%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boot-ring, .boot-bar::after { animation-duration: 4s; }
+    }
+  </style>
 </head>
 <body>
+  <div id="boot-splash">
+    <div class="boot-logo-wrap">
+      <span class="boot-ring"></span>
+      <span class="boot-ring r2"></span>
+      <div class="boot-logo">⌘</div>
+    </div>
+    <div class="boot-name">小小榆</div>
+    <div class="boot-sub">深海 AI 智能助手</div>
+    <div class="boot-bar"></div>
+  </div>
+  <script>
+    (function () {
+      var el = document.getElementById('boot-splash');
+      if (!el) return;
+      var done = false;
+      var hide = function () {
+        if (done) return;
+        done = true;
+        el.classList.add('hide');
+        setTimeout(function () { el.remove(); }, 550);
+      };
+      // React 挂载完成后的信号；6s 兜底保证即使前端异常也能进入界面
+      window.addEventListener('app-ready', hide);
+      setTimeout(hide, 6000);
+    })();
+  </script>
   <div id="root"></div>
   <script type="module" src="/src/renderer/main.tsx"></script>
 </body>

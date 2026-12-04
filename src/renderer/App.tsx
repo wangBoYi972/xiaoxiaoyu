@@ -45,6 +45,15 @@ export function App() {
     document.documentElement.style.fontSize = fontSize + 'px';
   }, [fontSize]);
 
+  // React 首帧渲染完成：通知 index.html 的启动动画淡出（双 rAF 确保已真正上屏）
+  useEffect(() => {
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => window.dispatchEvent(new Event('app-ready')));
+    });
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+  }, []);
+
   useEffect(() => { loadSettings(); }, [loadSettings]);
 
   useEffect(() => {

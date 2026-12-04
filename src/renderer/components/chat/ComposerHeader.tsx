@@ -6,6 +6,7 @@ import {
   PlusOutlined,
   DatabaseOutlined,
   SettingOutlined,
+  ExportOutlined,
 } from '@ant-design/icons';
 import { message, Popover, Input, Button, Typography, Select, Tag, Tooltip } from 'antd';
 import { useWorkspaceStore } from '../../stores/workspace-store';
@@ -18,13 +19,15 @@ const { Text } = Typography;
 interface ComposerHeaderProps {
   /** 在 HomeView 里首条消息创建后需要回调（可选） */
   onOpenProject?: () => void;
+  /** 提供后显示「导出对话」按钮（只在 ChatView 传入，HomeView 没有） */
+  onExport?: () => void;
 }
 
 /**
  * 输入区顶部上下文条：项目目录 / 本地环境 / 模型选择
  * 与 ChatView、HomeView 共享同一份 UI，避免两边重复维护。
  */
-export const ComposerHeader: React.FC<ComposerHeaderProps> = () => {
+export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const {
     activeProviderId,
@@ -93,6 +96,16 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = () => {
         <LaptopOutlined />
         本地
       </span>
+
+      {/* 导出对话：仅 ChatView 传入时显示 */}
+      {onExport && (
+        <Tooltip title="把当前会话导出为 Markdown 文件">
+          <button className="g-chip" onClick={onExport} type="button" aria-label="导出对话">
+            <ExportOutlined />
+            <span className="chat-chip-text">导出</span>
+          </button>
+        </Tooltip>
+      )}
 
       {/* 代码库语义索引：点开即跳到设置 → 知识库 */}
       {rag.available && (

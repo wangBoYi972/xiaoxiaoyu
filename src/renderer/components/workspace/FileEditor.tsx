@@ -43,9 +43,11 @@ interface FileEditorProps {
   tabId: string;
   filePath: string;
   initialContent: string;
+  /** 打开后定位到的行号（全局搜索命中跳转）；变化时重新定位 */
+  initialLine?: number;
 }
 
-const FileEditor: React.FC<FileEditorProps> = ({ tabId, filePath, initialContent }) => {
+const FileEditor: React.FC<FileEditorProps> = ({ tabId, filePath, initialContent, initialLine }) => {
   const { updateTab } = useWorkspaceStore();
   const isDark = useSettingsStore((s) => s.theme) !== 'light';
 
@@ -230,6 +232,27 @@ const FileEditor: React.FC<FileEditorProps> = ({ tabId, filePath, initialContent
       unregisterModel(filePath);
     };
   }, [filePath, binary, tabId, updateTab]);
+
+  /* ---------- 行跳转（搜索命中 / Ctrl+G 式定位） ----------
+     ready 后对 initialLine 做 revealLineInCenter + 临时整行高亮；
+     initialLine 变化（同一标签再次从搜索结果点击）也会重新定位。 */
+  useEffect(() => {
+    if (!ready || !initialLine || initialLine < 1) return;
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    const model = editor.getModel();
+    if (!model || initialLine > model.getLineCount()) return;
+    editor.revealLineInCenter(initialLine);
+    editor.setPosition({ lineNumber: initialLine, column: 1 });
+    editor.focus();
+    const deco = editor.createDecorationsCollection([{
+      range: new monaco.Range(initialLine, 1, initialLine, model.getLineMaxColumn(initialLine)),
+      options: { isWholeLine: true, className: 'ws-line-flash', zIndex: 5 },
+    }]);
+    const timer = window.setTimeout(() => deco.clear(), 2400);
+    return () => { window.clearTimeout(timer); deco.clear(); };
+  }, [ready, initialLine]);
 
   /* ---------- 还原到上次保存的内容 ---------- */
   const handleRevert = () => {

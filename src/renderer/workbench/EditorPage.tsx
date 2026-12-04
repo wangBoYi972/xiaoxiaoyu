@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect, useState } from 'react';
+import { Dropdown } from 'antd';
 import { CloseOutlined, FileOutlined, DiffOutlined, MessageOutlined } from '@ant-design/icons';
 import { useWorkspaceStore, type Tab } from '../stores/workspace-store';
 import { disposeModelFor } from '../editor/editor-registry';
@@ -43,39 +44,76 @@ export function EditorPage() {
     removeTab(tab.id);
   };
 
+  /** 标签右键菜单（对标 VSCode：关闭其他 / 关闭右侧 / 重新打开已关闭标签） */
+  const tabMenu = (tab: Tab) => {
+    const tabIndex = tabs.findIndex((t) => t.id === tab.id);
+    const rightTabs = tabs.slice(tabIndex + 1).filter((t) => !t.pinned);
+    return {
+      items: [
+        { key: 'close', label: '关闭', disabled: !!tab.pinned, onClick: () => closeTab(tab) },
+        {
+          key: 'closeOthers',
+          label: '关闭其他标签',
+          disabled: tabs.filter((t) => t.id !== tab.id && !t.pinned).length === 0,
+          onClick: () => {
+            for (const t of tabs) {
+              if (t.id !== tab.id && !t.pinned) closeTab(t);
+            }
+          },
+        },
+        {
+          key: 'closeRight',
+          label: '关闭右侧标签',
+          disabled: rightTabs.length === 0,
+          onClick: () => {
+            for (const t of rightTabs) closeTab(t);
+          },
+        },
+        { type: 'divider' as const },
+        {
+          key: 'reopen',
+          label: '重新打开关闭的标签',
+          disabled: useWorkspaceStore.getState().closedFileTabs.length === 0,
+          onClick: () => void useWorkspaceStore.getState().reopenClosedTab(),
+        },
+      ],
+    };
+  };
+
   return (
     <section className="wb-page wb-editor g-panel g-sheen" aria-label="编辑器">
       <div className="wb-tabs" role="tablist">
         {tabs.filter((tab) => isEditorTab(tab) || tab.type === 'chat').map((tab) => {
           const active = activeTab?.id === tab.id;
           return (
-            <div
-              key={tab.id}
-              className={`wb-tab ${active ? 'active' : ''}`}
-              role="tab"
-              aria-selected={active}
-              title={tab.filePath || tab.title}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              <span className="wb-tab-icon">
-                {tab.type === 'diff' ? <DiffOutlined /> : tab.type === 'chat' ? <MessageOutlined /> : <FileOutlined />}
-              </span>
-              <span className="wb-tab-label">{tab.title}</span>
-              {tab.unsaved && <i className="wb-tab-dirty" title="未保存" />}
-              {!tab.pinned && (
-                <button
-                  type="button"
-                  className="wb-tab-close"
-                  title="关闭"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    closeTab(tab);
-                  }}
-                >
-                  <CloseOutlined />
-                </button>
-              )}
-            </div>
+            <Dropdown key={tab.id} menu={tabMenu(tab)} trigger={['contextMenu']}>
+              <div
+                className={`wb-tab ${active ? 'active' : ''}`}
+                role="tab"
+                aria-selected={active}
+                title={tab.filePath || tab.title}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <span className="wb-tab-icon">
+                  {tab.type === 'diff' ? <DiffOutlined /> : tab.type === 'chat' ? <MessageOutlined /> : <FileOutlined />}
+                </span>
+                <span className="wb-tab-label">{tab.title}</span>
+                {tab.unsaved && <i className="wb-tab-dirty" title="未保存" />}
+                {!tab.pinned && (
+                  <button
+                    type="button"
+                    className="wb-tab-close"
+                    title="关闭"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      closeTab(tab);
+                    }}
+                  >
+                    <CloseOutlined />
+                  </button>
+                )}
+              </div>
+            </Dropdown>
           );
         })}
         <div className="wb-tabs-spacer" />
@@ -102,7 +140,12 @@ export function EditorPage() {
         )}
         {!chatTab && editorTab?.type === 'file' && editorTab.filePath && (
           <Suspense fallback={<div className="wb-loading">正在加载编辑器…</div>}>
-            <FileEditor tabId={editorTab.id} filePath={editorTab.filePath} initialContent={editorTab.content || ''} />
+            <FileEditor
+              tabId={editorTab.id}
+              filePath={editorTab.filePath}
+              initialContent={editorTab.content || ''}
+              initialLine={editorTab.line || undefined}
+            />
           </Suspense>
         )}
         {!chatTab && editorTab?.type === 'diff' && (

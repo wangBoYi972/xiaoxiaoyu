@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Dropdown } from 'antd';
 import {
   BorderOutlined,
@@ -11,10 +11,11 @@ import {
   LogoutOutlined,
   MessageOutlined,
   MinusOutlined,
+  SearchOutlined,
   SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useWorkspaceStore } from '../stores/workspace-store';
+import { useWorkspaceStore, tabId } from '../stores/workspace-store';
 import { useSettingsStore } from '../stores/settings-store';
 import { useAuthStore } from '../stores/auth-store';
 import { useModelStore } from '../stores/model-store';
@@ -23,13 +24,15 @@ import ConversationList from '../components/workspace/ConversationList';
 import { SettingsDrawer } from '../components/settings/SettingsDrawer';
 import { EditorPage } from './EditorPage';
 import { closeWorkspaceFolder, openWorkspaceFolder } from './open-workspace';
+import { QuickOpen, type QuickCommand } from './QuickOpen';
 import './workbench.css';
 
 const TerminalView = React.lazy(() => import('../components/workspace/TerminalView'));
 const BrowserView = React.lazy(() => import('../components/workspace/BrowserView'));
 const GitPanel = React.lazy(() => import('../components/workspace/GitPanel'));
+const SearchPanel = React.lazy(() => import('../components/workspace/SearchPanel'));
 
-type SideView = 'explorer' | 'chat';
+type SideView = 'explorer' | 'chat' | 'search';
 type PanelTab = 'terminal' | 'browser' | 'git';
 
 /**
@@ -56,6 +59,8 @@ export function Workbench() {
   const [panelTab, setPanelTab] = useState<PanelTab>('terminal');
   const [panelHeight, setPanelHeight] = useState(240);
   const [dragOver, setDragOver] = useState(false);
+  /** 快速打开 / 命令面板 */
+  const [quickOpen, setQuickOpen] = useState<{ open: boolean; mode: 'files' | 'commands' }>({ open: false, mode: 'files' });
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true,
   );
@@ -71,8 +76,17 @@ export function Workbench() {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    return () => {
+      mq.removeEventListener('change', onChange);
+    };
   }, []);
+
+  // 「发送给 Agent」等跨组件联动：切到对话侧栏
+  useEffect(() => {
+    const onFocusChat = () => selectSide('chat');
+    window.addEventListener('wb:focus-chat', onFocusChat);
+    return () => window.removeEventListener('wb:focus-chat', onFocusChat);
+  }, [sideOpen, sideView]);
 
   useEffect(() => {
     if (!workspace || !window.electronAPI?.workspace?.onFileChange) return;
@@ -142,19 +156,66 @@ export function Workbench() {
       } else if (meta && event.key.toLowerCase() === 'j' && !event.shiftKey) {
         event.preventDefault();
         setPanelOpen((open) => !open);
+      } else if (meta && event.key.toLowerCase() === 'p' && !event.shiftKey) {
+        // Ctrl+P 快速打开文件（浏览器打印冲突已在 Electron 内不存在）
+        event.preventDefault();
+        setQuickOpen({ open: true, mode: 'files' });
+      } else if (meta && event.shiftKey && event.key.toLowerCase() === 'p') {
+        // Ctrl+Shift+P 命令面板
+        event.preventDefault();
+        setQuickOpen({ open: true, mode: 'commands' });
+      } else if (meta && event.shiftKey && event.key.toLowerCase() === 'f') {
+        // Ctrl+Shift+F 全局搜索侧栏
+        event.preventDefault();
+        setSideView('search');
+        setSideOpen(true);
+      } else if (meta && event.shiftKey && event.key.toLowerCase() === 't') {
+        // Ctrl+Shift+T 重新打开最近关闭的文件标签
+        event.preventDefault();
+        void useWorkspaceStore.getState().reopenClosedTab();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /* ---------- 拖放：文件夹 → 打开工作区；文件 → 编辑器打开 ---------- */
+  const openDroppedFile = async (fullPath: string) => {
+    const ws = useWorkspaceStore.getState().workspace;
+    if (!ws) return;
+    // webkitGetAsEntry 的 fullPath 以 / 开头（相对根），拼接工作区路径
+    // Windows 混合分隔符 Electron/Node 均可解析
+    const abs = `${ws.path.replace(/[\\/]+$/, '')}${fullPath}`;
+    try {
+      const result = await window.electronAPI.file.readText(abs);
+      if (!result.success) return;
+      const name = abs.split(/[\\/]/).pop() || abs;
+      const store = useWorkspaceStore.getState();
+      const existing = store.tabs.find((t) => t.type === 'file' && t.filePath === abs);
+      if (existing) {
+        store.setActiveTab(existing.id);
+      } else {
+        store.addTab({ id: tabId(), type: 'file', title: name, filePath: abs, content: result.content || '' });
+      }
+    } catch { /* 非文本文件或读取失败静默 */ }
+  };
+
   useEffect(() => {
     const onDrop = (event: DragEvent) => {
       event.preventDefault();
       setDragOver(false);
-      const folder = Array.from(event.dataTransfer?.items || []).find((item) => item.kind === 'file') as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null };
-      const entry = folder?.webkitGetAsEntry?.();
-      if (entry?.isDirectory) openWorkspaceFolder();
+      const entries: Array<FileSystemEntry | null> = [];
+      for (const item of Array.from(event.dataTransfer?.items || [])) {
+        if (item.kind === 'file') entries.push(item.webkitGetAsEntry?.() ?? null);
+      }
+      const files = entries.filter((e): e is FileSystemEntry => !!e && e.isFile);
+      const hasDir = entries.some((e) => e?.isDirectory);
+      if (hasDir) {
+        // 只要混有文件夹就维持旧行为：打开工作区
+        openWorkspaceFolder();
+      } else {
+        for (const file of files) void openDroppedFile(file.fullPath);
+      }
     };
     const onOver = (event: DragEvent) => {
       event.preventDefault();
@@ -210,6 +271,28 @@ export function Workbench() {
     setSideOpen(true);
   };
 
+  /* ---------- 命令面板的命令集（Ctrl+Shift+P） ---------- */
+  const commands = useMemo<QuickCommand[]>(() => [
+    { id: 'workbench.openFolder', title: '打开文件夹', hint: 'Ctrl+P 后输入文件名可快速跳转', run: () => void openWorkspaceFolder() },
+    { id: 'workbench.quickOpen', title: '快速打开文件', hint: 'Ctrl+P', run: () => setQuickOpen({ open: true, mode: 'files' }) },
+    { id: 'workbench.reopenClosedTab', title: '重新打开关闭的标签', hint: 'Ctrl+Shift+T', run: () => void useWorkspaceStore.getState().reopenClosedTab() },
+    { id: 'workbench.toggleSidebar', title: '切换侧边栏', hint: 'Ctrl+B', run: () => setSideOpen((o) => !o) },
+    { id: 'workbench.showExplorer', title: '显示资源管理器', run: () => selectSide('explorer') },
+    { id: 'workbench.showSearch', title: '显示全局搜索', hint: 'Ctrl+Shift+F', run: () => selectSide('search') },
+    { id: 'workbench.showChat', title: '显示对话列表', run: () => selectSide('chat') },
+    { id: 'workbench.togglePanel', title: '切换底部面板', hint: 'Ctrl+J', run: () => setPanelOpen((o) => !o) },
+    { id: 'workbench.showTerminal', title: '打开终端', hint: 'Ctrl+`', run: () => { setPanelTab('terminal'); setPanelOpen(true); } },
+    { id: 'workbench.showBrowser', title: '打开内置浏览器', run: () => { setPanelTab('browser'); setPanelOpen(true); } },
+    { id: 'workbench.showGit', title: '打开 Git 面板', run: () => { setPanelTab('git'); setPanelOpen(true); } },
+    { id: 'workbench.openAgentWindow', title: '在新窗口打开 Agent', run: () => void window.electronAPI?.openAgentWindow?.(useWorkspaceStore.getState().workspace?.path) },
+    { id: 'workbench.settings', title: '打开设置', run: () => toggleSettings() },
+    ...(useWorkspaceStore.getState().workspace
+      ? [{ id: 'workbench.closeWorkspace', title: '关闭当前工作区', run: () => void closeWorkspaceFolder() }]
+      : []),
+    // selectSide/toggleSettings 是稳定行为，panel/side 状态读取发生在 run 执行时
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [toggleSettings]);
+
   return (
     <div className={`wb-shell ${isDark ? 'theme-dark' : 'theme-light'} ${isMac ? 'is-mac' : ''}`}>
       <header className="wb-title g-panel g-sheen">
@@ -225,6 +308,15 @@ export function Workbench() {
           <span>{isLoading ? '正在打开…' : workspace?.name || '打开文件夹'}</span>
         </button>
         <div className="wb-title-actions">
+          <button
+            type="button"
+            className="g-chip wb-command wb-quick-open-trigger"
+            title="快速打开文件 (Ctrl+P)"
+            onClick={() => setQuickOpen({ open: true, mode: 'files' })}
+          >
+            <SearchOutlined />
+            <span>快速打开</span>
+          </button>
           <button type="button" className={`g-icon-btn ${sideOpen ? 'on' : ''}`} title="侧边栏 (Ctrl+B)" onClick={() => setSideOpen((open) => !open)}>
             <LayoutOutlined />
           </button>
@@ -267,6 +359,14 @@ export function Workbench() {
           </button>
           <button
             type="button"
+            className={`g-icon-btn ${sideOpen && sideView === 'search' ? 'on' : ''}`}
+            title="全局搜索 (Ctrl+Shift+F)"
+            onClick={() => selectSide('search')}
+          >
+            <SearchOutlined />
+          </button>
+          <button
+            type="button"
             className={`g-icon-btn ${sideOpen && sideView === 'chat' ? 'on' : ''}`}
             title="对话列表（IDE 内对话，点会话会在编辑器区开标签）"
             onClick={() => selectSide('chat')}
@@ -297,13 +397,17 @@ export function Workbench() {
         {sideOpen && (
           <aside className="wb-side g-panel g-sheen" style={{ width: sideWidth }}>
             <div className="wb-side-title">
-              <span>{sideView === 'explorer' ? '资源管理器' : '对话'}</span>
+              <span>{sideView === 'explorer' ? '资源管理器' : sideView === 'search' ? '搜索' : '对话'}</span>
               {sideView === 'explorer' && (
                 <button type="button" className="g-icon-btn" title="打开文件夹" onClick={openWorkspaceFolder}><FolderOpenOutlined /></button>
               )}
             </div>
             <div className="wb-side-body">
-              {sideView === 'explorer' ? <FileTree /> : <ConversationList />}
+              {sideView === 'explorer' ? <FileTree /> : sideView === 'search' ? (
+                <Suspense fallback={<div className="wb-loading">正在加载搜索…</div>}>
+                  <SearchPanel />
+                </Suspense>
+              ) : <ConversationList />}
             </div>
           </aside>
         )}
@@ -354,7 +458,13 @@ export function Workbench() {
         <span className="wb-status-item" title="当前模型">{modelLabel}</span>
       </footer>
 
-      {dragOver && <div className="wb-drop">拖放文件夹到此处打开</div>}
+      {dragOver && <div className="wb-drop">拖放文件夹打开工作区 · 拖放文件在编辑器打开</div>}
+      <QuickOpen
+        open={quickOpen.open}
+        mode={quickOpen.mode}
+        commands={commands}
+        onClose={() => setQuickOpen((q) => ({ ...q, open: false }))}
+      />
       <SettingsDrawer open={settingsOpen} onClose={toggleSettings} />
     </div>
   );
