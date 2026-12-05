@@ -1,5 +1,4 @@
-import './utils/win-hide';
-import { app, BrowserWindow, globalShortcut } from 'electron';
+import { app, BrowserWindow, globalShortcut, dialog } from 'electron';
 import { createMainWindow, getMainWindow } from './window/main-window';
 import { registerIpcHandlers } from './ipc/index';
 import { setupTray } from './tray/tray-manager';
@@ -107,6 +106,18 @@ if (!gotTheLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
     });
+  }).catch((error: unknown) => {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    logger.error('小小榆启动失败', cause);
+    try {
+      dialog.showErrorBox('小小榆启动失败',
+        `应用初始化失败，请检查磁盘空间、目录权限或数据库文件。\n\n${cause.message}\n\n日志目录：${path.join(app.getPath('userData'), 'logs')}\n请保留数据库文件，排查后重新启动。`);
+    } finally {
+      // 初始化失败后直接退出，避免退出钩子保存部分初始化的数据。
+      globalShortcut.unregisterAll();
+      try { if (lockFd !== null) { fs.closeSync(lockFd); fs.unlinkSync(LOCK_FILE); } } catch {}
+      app.exit(1);
+    }
   });
 
   app.on('will-quit', () => {
@@ -114,7 +125,26 @@ if (!gotTheLock) {
     try { if (lockFd !== null) { fs.closeSync(lockFd); fs.unlinkSync(LOCK_FILE); } } catch {}
   });
   app.on('window-all-closed', () => {});
-  app.on('before-quit', () => {
-    try { require('./store/database').closeDatabase(); } catch {}
+  app.on('before-quit', (event) => {
+    try {
+      require('./store/database').closeDatabase();
+    } catch (error) {
+      logger.error('退出前保存失败', error as Error);
+      const choice = dialog.showMessageBoxSync({
+        type: 'error',
+        title: '数据尚未保存',
+        message: '保存失败，直接退出可能丢失本次更改。',
+        detail: `${error instanceof Error ? error.message : String(error)}\n修复磁盘空间或权限后，可再次退出以重试保存。`,
+        buttons: ['返回应用', '仍然退出'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice === 0) {
+        event.preventDefault();
+        const win = getMainWindow();
+        if (win) { win.show(); win.focus(); }
+      }
+    }
   });
 }

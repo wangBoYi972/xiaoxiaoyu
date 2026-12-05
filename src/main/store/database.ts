@@ -1,6 +1,7 @@
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { logger } from '../utils/logger';
 
@@ -141,15 +142,28 @@ export function getDatabase(): SqlJsDatabase {
   return db;
 }
 
-/** 持久化数据库到文件 */
+/** 先写入同目录临时文件，刷盘后替换，保护上次保存的数据。 */
 export function saveDatabase(): void {
-  if (!db) return;
+  const database = getDatabase();
+  const tempPath = `${dbPath}.${randomUUID()}.tmp`;
+  let fd: number | undefined;
   try {
-    const data = db.export();
-    const buffer = Buffer.from(data);
-    fs.writeFileSync(dbPath, buffer);
+    const buffer = Buffer.from(database.export());
+    fd = fs.openSync(tempPath, 'wx', 0o600);
+    fs.writeFileSync(fd, buffer);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    // 替换失败不能先删除原文件；保留内存数据供重试。
+    fs.renameSync(tempPath, dbPath);
   } catch (e) {
     logger.error('保存数据库失败', e as Error);
+    throw new Error(`数据库保存失败，请检查磁盘空间和目录权限后重试：${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* 保留原始错误 */ }
+    }
+    try { fs.unlinkSync(tempPath); } catch { /* 已替换或清理失败，不掩盖保存结果 */ }
   }
 }
 

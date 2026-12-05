@@ -87,8 +87,13 @@ export function AboutPanel() {
           style={{ borderRadius: 10, fontWeight: 500 }}>
           检查更新
         </Button>
-        <Button block icon={<GithubOutlined />} style={{ borderRadius: 10 }}>
-          项目主页
+        <Button
+          block
+          icon={<GithubOutlined />}
+          style={{ borderRadius: 10 }}
+          onClick={() => window.open('https://github.com/wangBoYi972/xiaoxiaoyu')}
+        >
+          GitHub 源码
         </Button>
       </Space>
 

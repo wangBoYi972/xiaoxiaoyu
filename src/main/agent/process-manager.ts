@@ -9,6 +9,7 @@
  * 读取用单调递增的 offset，保证 trim 之后 offset 仍然有效。
  */
 import { spawn, type ChildProcess } from 'child_process';
+import { spawnHidden } from '../utils/win-hide';
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import { logger } from '../utils/logger';
@@ -87,16 +88,12 @@ export interface StartProcessOptions {
 export function startProcess(command: string, options: StartProcessOptions): ManagedProcessInfo {
   reap();
   const id = randomUUID().slice(0, 8);
-  const isWindows = process.platform === 'win32';
 
-  const child = spawn(command, {
+  const child = spawnHidden(command, {
     cwd: path.resolve(options.cwd),
-    // Windows 必须走 cmd.exe 才能解析 npm/npx 这类 .cmd 包装脚本
-    shell: isWindows ? true : '/bin/sh',
-    windowsHide: true,
     env: { ...process.env, ...(options.env || {}) },
     stdio: ['ignore', 'pipe', 'pipe'],
-  } as any);
+  });
 
   const info: ManagedProcessInfo = {
     id,

@@ -23,7 +23,7 @@ jobs:
           node-version: '20'
 
       - name: 安装依赖
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
 
       # 分发包内置发件邮箱：别人装完本机没有 SMTP，注册会卡在"发件邮箱未配置"。
       # 授权码只存在仓库 Secrets 里（加密），不会出现在代码和构建日志中。
@@ -49,9 +49,11 @@ jobs:
       - name: 构建渲染层
         run: npm run build:renderer
 
-      - name: 构建主进程
-        # 项目存在历史类型告警，这里不让 tsc 的退出码中断打包
-        run: npx tsc -p tsconfig.main.json || echo "tsc 有类型告警，继续打包"
+      - name: 构建主进程并运行回归测试
+        run: npm test
+
+      - name: 数据库持久化故障回归
+        run: node _test/database-persistence-check.cjs
 
       - name: 打包安装包
         run: npx electron-builder --win --x64
