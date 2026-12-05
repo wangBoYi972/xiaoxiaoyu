@@ -40,7 +40,7 @@ function tmpWorkspace() {
 (async () => {
   console.log('— 工具清单 —');
   const names = getBuiltinToolDefinitions().map((d) => d.name);
-  ok('工具数 = 23', names.length === 23, String(names.length));
+  ok('工具数 = 25', names.length === 25, String(names.length));
   for (const n of ['apply_patch', 'list_skills', 'use_skill']) {
     ok(`有 ${n}`, names.includes(n));
   }

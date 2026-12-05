@@ -84,10 +84,11 @@ function assertEqual(actual, expected, message) {
 function assertThrows(fn, message) {
   try {
     fn();
-    throw new Error(message || '期望抛出异常但没有');
-  } catch (e) {
-    if (e.message === message) throw e;
+  } catch {
+    return;
   }
+  // 在 catch 外抛出，避免吞掉断言自身的失败。
+  throw new Error(message || '期望抛出异常但没有');
 }
 
 // 导出测试框架

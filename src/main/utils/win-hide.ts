@@ -1,8 +1,7 @@
 /**
  * Windows 下启动控制台程序且不弹出黑窗口。
- *
- * 不能改 child_process.spawn：Electron 里它是只读 getter，赋值会让主进程直接崩溃。
- * 也不要使用 shell:true：它会打开 windowsVerbatimArguments，windowsHide 随之失效。
+ * 不能改 child_process.spawn：Electron 中可能是只读 getter。
+ * cmd.exe 使用自己的引号规则；隐藏窗口由 windowsHide 独立控制。
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 
@@ -12,7 +11,11 @@ export function spawnHidden(command: string, options: SpawnOptions = {}): ChildP
   if (!next.stdio) next.stdio = ['ignore', 'pipe', 'pipe'];
   if (process.platform === 'win32') {
     const comspec = process.env.ComSpec || 'cmd.exe';
-    return spawn(comspec, ['/d', '/s', '/c', command], next);
+    // /s /c 去掉最外层引号；原样保留命令内部引号，避免 CRT 转义插入反斜杠。
+    return spawn(comspec, ['/d', '/s', '/c', `"${command}"`], {
+      ...next,
+      windowsVerbatimArguments: true,
+    });
   }
   return spawn('/bin/sh', ['-c', command], next);
 }

@@ -25,26 +25,15 @@ jobs:
       - name: 安装依赖
         run: npm ci --no-audit --no-fund --legacy-peer-deps
 
-      # 分发包内置发件邮箱：别人装完本机没有 SMTP，注册会卡在"发件邮箱未配置"。
-      # 授权码只存在仓库 Secrets 里（加密），不会出现在代码和构建日志中。
-      # 没配置这几个 secret 时生成空值 → 打包照常，只是不含内置邮箱。
+      # 注入值不输出到日志，但会进入安装包并可被提取。
+      # 未配置 Secrets 时生成空值，不含内置邮箱。
       - name: 注入内置发件邮箱
-        shell: bash
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
-        run: |
-          cat > src/main/utils/smtp-preset.local.ts <<'EOF'
-          export const SMTP_PRESET = {
-            host: '$SMTP_HOST',
-            port: '$SMTP_PORT',
-            user: '$SMTP_USER',
-            pass: '$SMTP_PASS',
-          };
-          EOF
-          echo "已注入内置发件邮箱配置"
+        run: node scripts/generate-smtp-preset.cjs
 
       - name: 构建渲染层
         run: npm run build:renderer
