@@ -3,6 +3,7 @@ import { CheckOutlined, CopyOutlined, EditOutlined, ReloadOutlined } from '@ant-
 import { MarkdownRenderer } from './MarkdownRenderer';
 import ThinkingBlock from './ThinkingBlock';
 import ToolCallBlock, { type ToolCallInfo } from './ToolCallBlock';
+import ToolGroupBlock from './ToolGroupBlock';
 import PermissionCard, { type PermissionRequest } from './PermissionCard';
 
 /**
@@ -26,6 +27,11 @@ export interface ChatMessageView {
   segments?: MessageSegment[];
   toolCalls?: Record<string, ToolCallInfo>;
   permission?: PermissionRequest;
+  /** 用户随消息发送的图片（base64，无 mimeType 时默认 png） */
+  images?: Array<{ data: string; mimeType?: string; name?: string }>;
+  /** 请求失败（与 errorMessage 一起，渲染成错误占位而不是空气泡） */
+  isError?: boolean;
+  errorMessage?: string;
   createdAt?: number;
   streaming?: boolean;
 }
@@ -46,6 +52,44 @@ const fmtTime = (ts?: number) => {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
+
+/* ---------- 工具卡片降噪 ----------
+   有副作用的工具（写文件 / 跑命令 / 子代理）单独展示卡片；
+   其余只读、元信息类调用（Read / List / git_status / todo_write…）
+   连续出现时收进一行「后台操作」摘要，让自然语言回复当主角。 */
+const NOTABLE_TOOLS = new Set([
+  'write_file', 'edit_file', 'apply_patch',
+  'run_command', 'start_process', 'kill_process',
+  'task', 'install_skill',
+]);
+
+const isQuietCall = (call: ToolCallInfo) =>
+  !NOTABLE_TOOLS.has(call.name)
+  && call.status !== 'error'
+  && call.status !== 'running'
+  && call.status !== 'pending';
+
+/** 渲染一段连续的工具调用：安静的归并成组，重要的单独成卡（保持原顺序） */
+function renderToolRun(calls: ToolCallInfo[]): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let quiet: ToolCallInfo[] = [];
+  const flush = (key: string) => {
+    if (quiet.length > 0) {
+      out.push(<ToolGroupBlock key={key} calls={quiet} />);
+      quiet = [];
+    }
+  };
+  calls.forEach((c, i) => {
+    if (isQuietCall(c)) {
+      quiet.push(c);
+      return;
+    }
+    flush(`g${i}`);
+    out.push(<ToolCallBlock key={c.id} call={c} />);
+  });
+  flush('gend');
+  return out;
+}
 
 const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit, onPermissionRespond }) => {
   const [copied, setCopied] = useState(false);
@@ -79,18 +123,32 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
   const renderBody = () => {
     const segs = message.segments;
     if (segs && segs.length > 0) {
-      return segs.map((s, i) => {
+      const out: React.ReactNode[] = [];
+      let toolRun: ToolCallInfo[] = [];
+      const flushTools = (i: number) => {
+        if (toolRun.length > 0) {
+          out.push(...renderToolRun(toolRun).map((node, k) =>
+            // 套一层带外层序号的 key，避免与相邻片段 key 冲突
+            React.cloneElement(node as React.ReactElement, { key: `s${i}-${k}` })
+          ));
+          toolRun = [];
+        }
+      };
+      segs.forEach((s, i) => {
         if (s.kind === 'thinking') {
-          return <ThinkingBlock key={i} content={s.text || ''} />;
+          flushTools(i);
+          out.push(<ThinkingBlock key={i} content={s.text || ''} />);
+          return;
         }
         if (s.kind === 'tool') {
           const call = s.toolCallId ? message.toolCalls?.[s.toolCallId] : undefined;
-          if (!call) return null;
-          return <ToolCallBlock key={call.id} call={call} />;
+          if (call) toolRun.push(call);
+          return;
         }
+        flushTools(i);
         // 流式光标只挂在最后一个文本片段上，否则每个片段都带一个光标
         const isLastText = i === segs.length - 1;
-        return (
+        out.push(
           <div key={i} className="markdown-content">
             <MarkdownRenderer
               content={s.text || ''}
@@ -99,15 +157,16 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
           </div>
         );
       });
+      flushTools(segs.length);
+      return out;
     }
 
     /* 无片段信息时回退到简单渲染 */
+    const calls = Object.values(message.toolCalls ?? {});
     return (
       <>
         {message.thinking && <ThinkingBlock content={message.thinking} />}
-        {!!message.toolCalls && Object.values(message.toolCalls).map((c) => (
-          <ToolCallBlock key={c.id} call={c} />
-        ))}
+        {calls.length > 0 && renderToolRun(calls)}
         {!!message.content && (
           <div className="markdown-content">
             <MarkdownRenderer
@@ -118,6 +177,30 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
         )}
       </>
     );
+  };
+
+  /* ---------- 空消息占位 ----------
+     模型没返回文本、或请求失败只留下 errorMessage 时，
+     不能渲染成空气泡（看起来像"内容被清空了"）。 */
+  const isEmptyAssistant = !isUser
+    && !message.content?.trim()
+    && !message.thinking?.trim()
+    && (!message.segments || message.segments.length === 0)
+    && (!message.toolCalls || Object.keys(message.toolCalls).length === 0)
+    && !message.permission;
+
+  const renderEmptyHint = () => {
+    if (message.streaming) {
+      return (
+        <div className="msg-empty-hint">
+          <span className="tool-spin" /> 正在思考…
+        </div>
+      );
+    }
+    if (message.isError || message.errorMessage) {
+      return <div className="msg-empty-hint is-error">请求失败：{message.errorMessage || '未知错误'}</div>;
+    }
+    return <div className="msg-empty-hint">（模型没有返回文本内容，可能是上游响应为空，可重试）</div>;
   };
 
   return (
@@ -135,12 +218,34 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
         </div>
 
         {!isUser ? (
-          <div className="msg-bubble agent">
-            {renderBody()}
+          <div className={`msg-bubble agent ${isEmptyAssistant ? 'is-empty' : ''}`}>
+            {isEmptyAssistant ? renderEmptyHint() : renderBody()}
           </div>
         ) : (
           <div className="msg-bubble user">
-            <span style={{ whiteSpace: 'pre-wrap' }}>{message.content}</span>
+            {!!message.images?.length && (
+              <div className="msg-img-grid" style={message.content ? { marginBottom: 8 } : undefined}>
+                {message.images.map((img, i) => (
+                  <img
+                    key={i}
+                    className="msg-img"
+                    src={`data:${img.mimeType || 'image/png'};base64,${img.data}`}
+                    alt={img.name || '图片'}
+                    onClick={() => {
+                      // 点击放大：新窗口预览（file:// 下 window.open 可用）
+                      const w = window.open('', '_blank');
+                      if (w) {
+                        w.document.write(
+                          `<img src="data:${img.mimeType || 'image/png'};base64,${img.data}" style="max-width:100vw;max-height:100vh;object-fit:contain;background:#111">`
+                        );
+                        w.document.title = img.name || '图片预览';
+                      }
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+            {!!message.content && <span style={{ whiteSpace: 'pre-wrap' }}>{message.content}</span>}
           </div>
         )}
 

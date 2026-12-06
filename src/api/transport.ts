@@ -223,6 +223,11 @@ export interface ApiTransport {
   // ========== Messages ==========
   listMessages(conversationId: string): Promise<Message[]>;
   deleteMessage(id: string): Promise<{ success: boolean }>;
+  createMessage(data: { id?: string; conversationId?: string; role?: string; content?: string; createdAt?: number }): Promise<{ success: boolean; id?: string }>;
+  compactHistory(messages: Array<{ role: string; content: string | any[] }>, budget?: number): Promise<{
+    compacted: boolean; digest?: string; kept?: Array<{ role: string; content: string | any[] }>;
+    droppedCount?: number; beforeTokens?: number; savedTokens?: number; error?: string;
+  }>;
   searchMessages(query: string, limit?: number): Promise<Array<{
     id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
   }>>;

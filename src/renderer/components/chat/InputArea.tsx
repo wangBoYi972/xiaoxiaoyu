@@ -11,12 +11,22 @@ import {
   CloseOutlined,
   DownOutlined,
   FileDoneOutlined,
+  PlusOutlined,
+  PaperClipOutlined,
+  FileSearchOutlined,
+  ScissorOutlined,
+  AppstoreOutlined,
+  ApiOutlined,
+  CrownOutlined,
+  SafetyCertificateOutlined,
+  PieChartOutlined,
 } from '@ant-design/icons';
 import { useChatStore, ImageAttachment } from '../../stores/chat-store';
 import { useModelStore } from '../../stores/model-store';
 import { useConversationStore } from '../../stores/conversation-store';
 import { useWorkspaceStore, tabId, type Tab } from '../../stores/workspace-store';
 import { useRunnerStore } from '../../stores/runner-store';
+import { useSettingsStore } from '../../stores/settings-store';
 import { readEditorSelection } from '../../editor/editor-registry';
 import type { FileNode } from '../../stores/workspace-store';
 import { handleToolCall, handleToolResult, subscribeAgentConfirm, appendTextDelta, appendThinkingDelta } from '../../agent-bridge';
@@ -50,10 +60,31 @@ const FALLBACK_SKILLS: SkillItem[] = [
 /** Slash 快捷命令：输入 / 开头时在输入框上方弹出，Enter 或点击直接执行（不会发给模型） */
 const SLASH_COMMANDS: Array<{ cmd: string; desc: string }> = [
   { cmd: '/clear', desc: '删除并清空当前会话的全部消息' },
+  { cmd: '/compact', desc: '压缩历史：早期对话归档成摘要，省上下文' },
   { cmd: '/new', desc: '开启新会话（发送首条消息时自动创建）' },
   { cmd: '/export', desc: '导出当前会话为 Markdown 文件' },
   { cmd: '/help', desc: '查看可用命令' },
 ];
+
+/* ---- 上下文用量（Agent 每轮迭代回报）---- */
+interface ContextUsageInfo {
+  usedTokens: number;
+  contextWindow: number;
+  breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
+  compacted: boolean;
+}
+/** 分类颜色（数据编码用固定色，两种主题下都可读） */
+const CTX_COLORS: Record<string, string> = {
+  system: '#5b8ff9', tools: '#34c77b', messages: '#f6bd16', mcp: '#9270ca', skills: '#e8684a',
+};
+const CTX_LABELS: Array<[keyof ContextUsageInfo['breakdown'], string]> = [
+  ['system', '系统提示词'],
+  ['tools', '工具及子智能体'],
+  ['messages', '对话消息'],
+  ['mcp', '连接器及MCP'],
+  ['skills', '技能'],
+];
+const fmtK = (n: number) => (n >= 100_000 ? `${Math.round(n / 1000)}K` : `${(n / 1000).toFixed(1)}K`);
 
 export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Promise<string | undefined> }) {
   const [input, setInput] = useState('');
@@ -63,29 +94,41 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
   const [agentMode, setAgentMode] = useState(true);
   /** 计划模式：先只读调研并提交 plan，用户批准后才解锁写操作 */
   const [planMode, setPlanMode] = useState(false);
-  const [masterOpen, setMasterOpen] = useState(false);
   const [skills, setSkills] = useState<SkillItem[]>(FALLBACK_SKILLS);
-  const [selectedSkillId, setSelectedSkillId] = useState('coder');
+  const [selectedSkillId, setSelectedSkillId] = useState('');
   const [checkpointId, setCheckpointId] = useState<string | null>(null);
   const [canResume, setCanResume] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
+  /** 「允许完全访问」：映射主进程权限模式 full（免确认）↔ workspace-write（默认确认） */
+  const [fullAccess, setFullAccess] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
   const workspace = useWorkspaceStore((s) => s.workspace);
   const { messages, isStreaming, conversationId, addMessage, appendToLastMessage, appendThinking, setStreaming, setConversationId, setError } = useChatStore();
   const { activeProviderId, activeModelId } = useModelStore();
   const { createConversation } = useConversationStore();
-  const selectedSkill = skills.find((skill) => skill.id === selectedSkillId) || skills[0] || FALLBACK_SKILLS[0];
+  const selectedSkill = skills.find((skill) => skill.id === selectedSkillId);
+
+  /* 技能选择持久化：启动时读回上次选择，切换时写入（agent:selected_skill） */
+  useEffect(() => {
+    void window.electronAPI?.getSetting?.('agent:selected_skill').then((v) => {
+      if (v) setSelectedSkillId(v);
+    });
+  }, []);
+  const chooseSkill = (id: string) => {
+    setSelectedSkillId(id);
+    void window.electronAPI?.setSetting?.('agent:selected_skill', id);
+  };
 
   useEffect(() => {
     let alive = true;
     api.listSkills().then((items) => {
       if (!alive || !Array.isArray(items) || items.length === 0) return;
       setSkills(items);
-      if (!items.some((skill) => skill.id === selectedSkillId)) setSelectedSkillId(items[0].id);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [selectedSkillId]);
+  }, []);
 
   useEffect(() => {
     if (!workspace || !window.electronAPI?.latestCheckpoint) return;
@@ -101,6 +144,54 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     return () => off?.();
   }, []);
 
+  // 权限模式：启动时读一次设置（与设置页 HooksSettings 共用同一个键）
+  useEffect(() => {
+    window.electronAPI?.getSetting?.('agent:permission_mode')
+      .then((v) => setFullAccess(v === 'full'))
+      .catch(() => {});
+  }, []);
+
+  const toggleFullAccess = (on: boolean) => {
+    setFullAccess(on);
+    void window.electronAPI?.setSetting?.('agent:permission_mode', on ? 'full' : 'workspace-write');
+    void message.success(on
+      ? '已允许完全访问：Agent 操作不再弹确认，请注意数据安全'
+      : '已恢复标准权限：写文件 / 跑命令前会征求确认');
+  };
+
+  /* ---- 上下文用量：订阅 Agent 每轮回报 + 读取/设置上下文窗口大小 ---- */
+  const [ctxUsage, setCtxUsage] = useState<ContextUsageInfo | null>(null);
+  const [ctxOpen, setCtxOpen] = useState(false);
+  const [contextWindow, setContextWindow] = useState(128_000);
+  useEffect(() => {
+    const off = window.electronAPI?.onContextUsage?.((usage) => setCtxUsage(usage));
+    void window.electronAPI?.getSetting?.('agent:context_window').then((v) => {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 8000) setContextWindow(n);
+    });
+    return () => off?.();
+  }, []);
+  const setContextSize = (n: number) => {
+    setContextWindow(n);
+    void window.electronAPI?.setSetting?.('agent:context_window', String(n));
+    void message.success(`上下文窗口已设为 ${Math.round(n / 1000)}K，下一轮对话生效`);
+  };
+
+  /* ---- MCP 服务器芯片：显示已启用服务器与工具数（20s 轮询刷新状态）---- */
+  const [mcpServers, setMcpServers] = useState<Array<{ id: string; name: string; status: string; toolCount: number; disabled: boolean }>>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const list = await window.electronAPI?.mcp?.listServers?.();
+        if (alive && list) setMcpServers(list);
+      } catch { /* 未连接时忽略 */ }
+    };
+    void load();
+    const timer = setInterval(load, 20_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+
   const handleFileSelect = async () => {
     const files = await api.openFileDialog({ filters: [{ name: '图片', extensions: ['png','jpg','jpeg','gif','webp','bmp'] }] });
     if (!files.length) return;
@@ -112,6 +203,51 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       } catch {}
     }
     setImages((p) => [...p, ...imgs]);
+  };
+
+  /** 「+ 添加文件」：图片进附件预览，其它文件进 @ 提及（发送时读内容注入） */
+  const handleAttachFiles = async () => {
+    const files = await api.openFileDialog();
+    if (!files?.length) return;
+    for (const fp of files) {
+      try {
+        const fd = await api.readFile(fp);
+        if (fd.mimeType.startsWith('image/')) {
+          setImages((p) => [...p, { data: fd.data, mimeType: fd.mimeType, name: fd.name }]);
+        } else {
+          setMentions((prev) => (prev.includes(fp) ? prev : [...prev, fp]));
+        }
+      } catch { /* 读取失败跳过该文件 */ }
+    }
+    if (files.length) void message.success('已添加附件');
+  };
+
+  /** 「截图提问」：隐藏主窗口后全屏框选，选区进图片附件 */
+  const handleScreenshot = async () => {
+    const result = await window.electronAPI?.captureScreen?.();
+    if ((result as { canceled?: boolean })?.canceled) return; // Esc 取消，不打扰
+    if (result?.success && result.data) {
+      setImages((p) => [...p, { data: result.data!, mimeType: result.mimeType || 'image/jpeg', name: result.name || '截图.jpg' }]);
+      void message.success('已添加屏幕截图');
+    } else {
+      void message.warning(result?.error || '截屏失败');
+    }
+  };
+
+  /** 「引用对话中的文件」：从当前会话的工具调用里收集出现过的文件路径 */
+  const collectConversationFiles = (): string[] => {
+    const paths = new Set<string>();
+    for (const m of messages) {
+      for (const call of Object.values(m.toolCalls || {})) {
+        if (!['read_file', 'write_file', 'edit_file', 'apply_patch'].includes(call.name)) continue;
+        try {
+          const args = JSON.parse(call.args || '{}');
+          const p = args?.path || args?.file_path;
+          if (typeof p === 'string' && p) paths.add(p);
+        } catch { /* 参数解析失败忽略该调用 */ }
+      }
+    }
+    return [...paths].slice(0, 12);
   };
 
   /** Ctrl+V 粘贴剪贴板截图：有图片项时拦截粘贴事件，转为 base64 附件 */
@@ -152,6 +288,60 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
         await Promise.allSettled(ids.map((id) => api.deleteMessage(id).catch(() => {})));
         store.clearMessages();
         void message.success('已清空当前会话的全部消息');
+        return true;
+      }
+      case '/compact': {
+        if (!store.conversationId || store.messages.length < 6) {
+          void message.info('对话还很短，无需压缩');
+          return true;
+        }
+        const compactables = store.messages.filter((m) => !m.isStreaming);
+        if (compactables.length < 6) { void message.info('对话还很短，无需压缩'); return true; }
+        void message.loading({ content: '正在压缩历史对话…', key: 'compact', duration: 0 });
+        try {
+          // 与发送时相同的 wire 映射（图片转 data URL 数组）
+          const wire = compactables.map((m) => {
+            if (m.images?.length) {
+              return { role: m.role, content: [{ type: 'text', text: m.content }, ...m.images.map((img: ImageAttachment) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } }))] };
+            }
+            return { role: m.role, content: m.content };
+          });
+          const result = await api.compactHistory(wire);
+          if (!result || result.error) {
+            void message.error({ content: result?.error || '压缩失败', key: 'compact' });
+            return true;
+          }
+          if (!result.compacted) {
+            void message.info({ content: `上下文还很轻（约 ${result.beforeTokens ?? 0} tokens），无需压缩`, key: 'compact' });
+            return true;
+          }
+          // 重写会话：先落新（摘要 + 保留的最近消息）、后删旧 —— 中途崩溃最多重复、不丢数据
+          const now = Math.floor(Date.now() / 1000);
+          const digestMsg = { id: uuidv4(), role: 'user' as const, content: result.digest || '【历史对话摘要】', createdAt: now };
+          await api.createMessage({ ...digestMsg, conversationId: store.conversationId }).catch(() => {});
+          const newMessages: Array<{ id: string; role: 'user' | 'assistant'; content: string; createdAt: number }> = [digestMsg];
+          let ts = now + 1;
+          for (const kept of result.kept || []) {
+            // tool 孤儿与数组内容（压缩产物不会出现 tool；数组取文本部分）
+            if (kept.role === 'tool' || kept.role === 'system') continue;
+            const text = typeof kept.content === 'string'
+              ? kept.content
+              : (kept.content as any[]).map((p) => (typeof p === 'string' ? p : p?.text || '')).join('\n').trim();
+            if (!text) continue;
+            const m = { id: uuidv4(), role: kept.role as 'user' | 'assistant', content: text, createdAt: ts++ };
+            await api.createMessage({ ...m, conversationId: store.conversationId }).catch(() => {});
+            newMessages.push(m);
+          }
+          await Promise.allSettled(compactables.map((m) => api.deleteMessage(m.id).catch(() => {})));
+          store.clearMessages();
+          for (const m of newMessages) store.addMessage(m);
+          void message.success({
+            content: `已压缩：归档 ${result.droppedCount} 条旧消息${result.savedTokens ? `，约省 ${result.savedTokens} tokens` : ''}`,
+            key: 'compact',
+          });
+        } catch {
+          void message.error({ content: '压缩失败，请重试', key: 'compact' });
+        }
         return true;
       }
       case '/new': {
@@ -334,7 +524,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
         modelId: activeModelId,
         messages: msgHistory,
         temperature,
-        systemPrompt: selectedSkill.systemPrompt || undefined,
+        systemPrompt: selectedSkill?.systemPrompt || undefined,
         maxTokens: 4096,
         conversationId: convId,
         skipUserPersist: reuse,
@@ -401,10 +591,144 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
   const isMobile = window.innerWidth < 768;
 
+  /* ---- 上下文用量弹层内容 ---- */
+  const ctxContent = (
+    <div className="ctx-usage-card">
+      {!ctxUsage ? (
+        <div className="ctx-usage-empty">发送消息后开始统计本会话的上下文用量</div>
+      ) : (
+        <>
+          <div className="ctx-usage-head">
+            <span className="ctx-usage-pct">
+              {((ctxUsage.usedTokens / ctxUsage.contextWindow) * 100).toFixed(1)}%
+            </span>
+            <span className="ctx-usage-sub">
+              已使用 {fmtK(ctxUsage.usedTokens)} / {fmtK(ctxUsage.contextWindow)}
+            </span>
+          </div>
+          <div className="ctx-usage-bar">
+            {CTX_LABELS.map(([key]) => {
+              const v = ctxUsage.breakdown[key];
+              if (!v) return null;
+              return (
+                <div
+                  key={key}
+                  className="ctx-usage-seg"
+                  style={{ width: `${Math.min(100, (v / ctxUsage.contextWindow) * 100)}%`, background: CTX_COLORS[key] }}
+                />
+              );
+            })}
+          </div>
+          <div className="ctx-usage-list">
+            {CTX_LABELS.map(([key, label]) => (
+              <div key={key} className="ctx-usage-row">
+                <span className="ctx-dot" style={{ background: CTX_COLORS[key] }} />
+                <span className="ctx-label">{label}</span>
+                <span className="ctx-val">
+                  {((ctxUsage.breakdown[key] / ctxUsage.contextWindow) * 100).toFixed(1)}%
+                </span>
+              </div>
+            ))}
+          </div>
+          {ctxUsage.compacted && (
+            <div className="ctx-usage-note">本轮已自动把更早的对话压缩成摘要</div>
+          )}
+        </>
+      )}
+      <div className="ctx-usage-divider" />
+      <div className="ctx-usage-footer">
+        <span className="ctx-usage-footer-title">上下文窗口 · 占用 80% 自动压缩历史</span>
+        <div className="ctx-size-row">
+          {[64_000, 128_000, 200_000, 300_000].map((n) => (
+            <button
+              key={n}
+              className={`g-chip ctx-size-chip${contextWindow === n ? ' active' : ''}`}
+              onClick={() => setContextSize(n)}
+            >
+              {Math.round(n / 1000)}K
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   const canLaunch = isElectron && !!workspace;
 
+  /* ---- 「+」菜单：附件 / 截图 / 模式 / 插件 / 专家 / 技能 ---- */
+  const convFiles = collectConversationFiles();
+  const plusItems = [
+    { key: 'attach', icon: <PaperClipOutlined />, label: '添加文件' },
+    {
+      key: 'ref-conv',
+      icon: <FileSearchOutlined />,
+      label: '引用对话中的文件',
+      children: convFiles.length > 0
+        ? convFiles.map((p) => ({ key: `ref:${p}`, label: <span style={{ fontSize: 12 }}>{p}</span> }))
+        : [{ key: 'ref-none', label: '对话中还没有出现文件', disabled: true }],
+    },
+    { key: 'screenshot', icon: <ScissorOutlined />, label: '截图提问' },
+    { type: 'divider' as const },
+    {
+      key: 'mode',
+      icon: <AppstoreOutlined />,
+      label: '模式',
+      children: [
+        { key: 'mode-chat', label: `${agentMode ? '' : '✓ '}纯对话（不使用工具）` },
+        { key: 'mode-agent', label: `${agentMode && !planMode ? '✓ ' : ''}Agent 模式（可操作文件与命令）` },
+        { key: 'mode-plan', label: `${agentMode && planMode ? '✓ ' : ''}计划模式（先调研出方案再执行）` },
+      ],
+    },
+    { key: 'plugins', icon: <ApiOutlined />, label: '插件（MCP 服务器）' },
+    { key: 'experts', icon: <CrownOutlined />, label: '专家（敬请期待）', disabled: true },
+    {
+      key: 'skills',
+      icon: <CodeOutlined />,
+      popupClassName: 'plus-skills-submenu',
+      label: (
+        <span className="plus-skills-label">
+          技能
+          <span className="plus-skills-current">{selectedSkill ? selectedSkill.name : '选择…'}</span>
+        </span>
+      ),
+      children: skills.length > 0
+        ? skills.map((skill) => ({
+            key: `skill:${skill.id}`,
+            label: (
+              <span className="master-skill-copy" title={skill.description}>
+                <span className="master-skill-name">{skill.icon ? `${skill.icon} ` : ''}{skill.name}</span>
+                {skill.description ? <span className="master-skill-desc">{skill.description}</span> : null}
+              </span>
+            ),
+          }))
+        : [{ key: 'skill-none', label: '暂无可用技能', disabled: true }],
+    },
+  ];
+  const handlePlusMenu = ({ key }: { key: string }) => {
+    if (key === 'attach') { void handleAttachFiles(); return; }
+    if (key === 'screenshot') { void handleScreenshot(); return; }
+    if (key.startsWith('ref:')) {
+      const p = key.slice(4);
+      setMentions((prev) => (prev.includes(p) ? prev : [...prev, p]));
+      void message.success(`已引用 ${p}`);
+      return;
+    }
+    if (key.startsWith('skill:')) {
+      const skill = skills.find((item) => item.id === key.slice(6));
+      if (skill) {
+        chooseSkill(skill.id);
+        void message.success(`已切换到「${skill.name}」`);
+      }
+      return;
+    }
+    if (key === 'mode-chat') { setAgentMode(false); setPlanMode(false); return; }
+    if (key === 'mode-agent') { setAgentMode(true); setPlanMode(false); return; }
+    if (key === 'mode-plan') { setAgentMode(true); setPlanMode(true); return; }
+    if (key === 'plugins') { useSettingsStore.getState().openSettingsTab('mcp'); return; }
+  };
+
   /* ---- IDE 风格快捷键（仅桌面端生效）----
-   * Ctrl+I  开/关 代码大师（Agent 模式）
+   * Ctrl+I  打开「+」菜单（技能 / 模式切换都在这里）
    * Ctrl+O  选择项目目录（开启代码大师）
    * Ctrl+`  打开/聚焦 运行面板
    * Esc     停止生成（输入框为空时） */
@@ -414,7 +738,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       const mod = e.ctrlKey || e.metaKey;
       if (mod && (e.key === 'i' || e.key === 'I')) {
         e.preventDefault();
-        setMasterOpen(true);
+        setPlusOpen(true);
       } else if (mod && (e.key === 'o' || e.key === 'O')) {
         e.preventDefault();
         openWorkspace();
@@ -577,6 +901,41 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             ))}
           </div>
         )}
+        {/* 已选技能 + MCP 服务器芯片行：技能默认不选，选了才显示 */}
+        <div className="composer-tags" style={(!selectedSkill && mcpServers.every((s) => s.disabled)) ? { display: 'none' } : undefined}>
+          {selectedSkill && (
+            <span
+              className="composer-tag clickable composer-tag-skill"
+              title={`当前技能：${selectedSkill.name} · 点击更换，× 移除`}
+              onClick={() => setPlusOpen(true)}
+            >
+              <span>{selectedSkill.icon}</span>
+              <span>{selectedSkill.name}</span>
+              <span
+                className="composer-tag-x"
+                title="移除技能"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  chooseSkill('');
+                  void message.success('已移除技能，回到纯 Agent 模式');
+                }}
+              >
+                ×
+              </span>
+            </span>
+          )}
+          {mcpServers.filter((s) => !s.disabled).map((s) => (
+            <span
+              key={s.id}
+              className="composer-tag"
+              title={`MCP 服务器 ${s.name} · ${s.toolCount} 个工具 · ${s.status === 'running' ? '运行中' : s.status === 'error' ? '异常' : '已停止'}`}
+            >
+              <span className={`composer-tag-dot ${s.status}`} />
+              <span>{s.name}</span>
+              {s.toolCount > 0 && <span className="composer-tag-count">{s.toolCount}</span>}
+            </span>
+          ))}
+        </div>
         <textarea
           ref={textAreaRef}
           className="composer-input g-scroll"
@@ -648,6 +1007,60 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
 
         {/* 底部工具条 */}
         <div className="composer-bar">
+          {/* 「+」功能菜单 */}
+          <Dropdown
+            trigger={['click']}
+            open={plusOpen}
+            onOpenChange={setPlusOpen}
+            overlayClassName="plus-menu-dropdown"
+            overlayStyle={{ minWidth: 240 }}
+            menu={{ items: plusItems, onClick: handlePlusMenu, triggerSubMenuAction: 'click' }}
+          >
+            <button className="g-icon-btn" title="更多：添加文件 / 截图提问 / 模式 / 技能">
+              <PlusOutlined />
+            </button>
+          </Dropdown>
+
+          {/* 权限模式：允许完全访问（full）↔ 标准权限（workspace-write） */}
+          <Popover
+            trigger="click"
+            placement="topRight"
+            overlayClassName="temperature-popover"
+            content={
+              <div className="temperature-card" style={{ maxWidth: 260 }}>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.7, marginBottom: 12 }}>
+                  {fullAccess
+                    ? '当前权限为允许完全访问，Agent 写文件、执行命令不再弹确认。请注意数据安全，建议只执行可信任的任务。'
+                    : '当前为标准权限：Agent 写文件、执行命令前会先征求你的确认。'}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+                  <span style={{ fontSize: 13, color: 'var(--text-primary)' }}>允许完全访问</span>
+                  <Switch checked={fullAccess} onChange={toggleFullAccess} />
+                </div>
+              </div>
+            }
+          >
+            <button className={`g-chip composer-mode-chip${fullAccess ? ' active' : ''}`} title="权限模式">
+              <SafetyCertificateOutlined style={fullAccess ? { color: 'var(--danger)' } : undefined} />
+              <span>{fullAccess ? '允许完全访问' : '标准权限'}</span>
+              <DownOutlined className="chip-caret" />
+            </button>
+          </Popover>
+
+          {/* 上下文用量 */}
+          <Popover
+            trigger="click"
+            open={ctxOpen}
+            onOpenChange={setCtxOpen}
+            placement="topRight"
+            overlayClassName="ctx-usage-popover"
+            content={ctxContent}
+          >
+            <button className="g-icon-btn" title="上下文用量与自动压缩">
+              <PieChartOutlined />
+            </button>
+          </Popover>
+
           <button className="g-icon-btn" onClick={handleFileSelect} title="上传图片">
             <PictureOutlined />
           </button>
@@ -694,74 +1107,6 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
               </button>
             </Tooltip>
           )}
-
-          {/* 代码大师 / Agent 模式：IDE 风格下拉菜单 */}
-          <Dropdown
-            trigger={['click']}
-            open={masterOpen}
-            onOpenChange={setMasterOpen}
-            overlayClassName="master-skills-dropdown"
-            overlayStyle={{ minWidth: 248 }}
-            menu={{
-              items: skills.map((skill) => ({
-                key: skill.id,
-                label: (
-                  <div className="master-skill-item">
-                    <span className="master-skill-icon">{skill.icon}</span>
-                    <span className="master-skill-copy">
-                      <span className="master-skill-name">{skill.name}</span>
-                      <span className="master-skill-desc">{skill.description}</span>
-                    </span>
-                    {selectedSkillId === skill.id && <span className="master-skill-check">✓</span>}
-                  </div>
-                ),
-              })),
-              selectable: false,
-              onClick: ({ key, domEvent }) => {
-                domEvent.stopPropagation();
-                setMasterOpen(false);
-                const skill = skills.find((item) => item.id === key);
-                if (skill) {
-                  setSelectedSkillId(skill.id);
-                }
-              },
-            }}
-            dropdownRender={(menu) => (
-              <div className="master-menu">
-                <div className="master-menu-title"><CodeOutlined /> 选择技能</div>
-                {menu}
-                {(
-                  <div className="master-menu-agent-toggle" onClick={(event) => event.stopPropagation()}>
-                    <span>代码协作（Agent 工具）</span>
-                    <Switch size="small" checked={agentMode} onChange={setAgentMode} />
-                  </div>
-                )}
-                <div className="master-menu-footer">
-                  {workspace ? (
-                    <>
-                      <span className="master-menu-dot on" />
-                      <span className="master-menu-path" title={workspace.path}>{workspace.name || workspace.path}</span>
-                    </>
-                  ) : (
-                    <span className="master-menu-path muted" title="未打开项目时，Agent 以你的用户主目录为根（可操作桌面、下载、文档等），写文件会弹确认">未打开项目 · 将以用户目录为根</span>
-                  )}
-                  <span className={`master-menu-state ${agentMode ? 'on' : ''}`}>
-                    {selectedSkill.name}
-                  </span>
-                </div>
-              </div>
-            )}
-          >
-            <button
-              className={`g-chip composer-mode-chip has-caret ${agentMode ? 'active' : ''}`}
-              title="代码大师菜单"
-            >
-              <CodeOutlined />
-              <span>{selectedSkill.name}</span>
-              {<span className={`chip-state-dot ${agentMode ? 'on' : ''}`} />}
-              <DownOutlined className="chip-caret" />
-            </button>
-          </Dropdown>
 
           {/* 启动项目：桌面端且已选择工作区时显示 */}
           {canLaunch && (

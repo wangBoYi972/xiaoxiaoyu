@@ -152,6 +152,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 消息管理
   listMessages: (conversationId: string) => ipcRenderer.invoke('msg:list', conversationId),
   deleteMessage: (id: string) => ipcRenderer.invoke('msg:delete', id),
+
+  createMessage: (data: { id?: string; conversationId?: string; role?: string; content?: string; createdAt?: number }) =>
+    ipcRenderer.invoke('msg:create', data),
+
+  compactHistory: (messages: Array<{ role: string; content: string | any[] }>, budget?: number) =>
+    ipcRenderer.invoke('chat:compact', { messages, budget }),
   searchMessages: (query: string, userId?: number | string, limit?: number) => ipcRenderer.invoke('msg:search', query, userId, limit),
 
   // 设置
@@ -201,6 +207,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  // 选区截图覆盖窗：把框选矩形 / 取消事件回传主进程
+  screenshotSelectRect: (rect: { x: number; y: number; width: number; height: number }) => ipcRenderer.send('screenshot:select', rect),
+  screenshotCancel: () => ipcRenderer.send('screenshot:cancel'),
+  // 截屏提问：抓主显示器画面（JPEG base64），渲染层直接当图片附件
+  captureScreen: () => ipcRenderer.invoke('screen:capture'),
   openAgentWindow: (workspacePath?: string) => ipcRenderer.invoke('window:open-agent', workspacePath),
   openIdeWindow: (workspacePath?: string) => ipcRenderer.invoke('window:open-ide', workspacePath),
   onIdeWorkspace: (callback: (workspacePath: string) => void) => {
@@ -310,12 +321,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   getUsageSummary: () => ipcRenderer.invoke('usage:summary'),
   undoCheckpoint: (id: string) => ipcRenderer.invoke('agent:undo-checkpoint', id),
+  checkpointDiff: (id: string, filePath: string) => ipcRenderer.invoke('agent:checkpoint-diff', id, filePath),
   latestCheckpoint: (cwd: string) => ipcRenderer.invoke('agent:latest-checkpoint', cwd),
   searchMentions: (cwd: string, query: string) => ipcRenderer.invoke('code:mentions', cwd, query),
   onAgentCheckpoint: (callback: (payload: { id: string; files?: string[] }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: { id: string; files?: string[] }) => callback(payload);
     ipcRenderer.on('agent:checkpoint', handler);
     return () => ipcRenderer.removeListener('agent:checkpoint', handler);
+  },
+  onContextUsage: (callback: (usage: {
+    usedTokens: number;
+    contextWindow: number;
+    breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
+    compacted: boolean;
+  }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, usage: any) => callback(usage);
+    ipcRenderer.on('agent:context-usage', handler);
+    return () => ipcRenderer.removeListener('agent:context-usage', handler);
   },
   git: {
     status: (cwd: string) => ipcRenderer.invoke('git:status', cwd),

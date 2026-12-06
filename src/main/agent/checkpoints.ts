@@ -91,3 +91,26 @@ export function latestCheckpoint(cwd: string): { id: string; files: string[] } |
   if (!latest) return null;
   return { id: latest.id, files: listCheckpointFiles(latest.id) };
 }
+
+/**
+ * 取某文件在检查点前后的内容（渲染层「查看 Diff」用）。
+ * before = 本轮首次写入前的内容（文件不存在时为 null，视为新建）；
+ * after  = 当前磁盘内容。检查点不存在/未包含该文件时 found=false（before 退化为空串）。
+ */
+export async function getCheckpointDiff(
+  id: string,
+  filePath: string,
+): Promise<{ found: boolean; before: string | null; after: string | null }> {
+  const checkpoint = checkpoints.get(id);
+  const resolved = checkpoint ? path.resolve(checkpoint.cwd, filePath) : path.resolve(filePath);
+  const snapshot = checkpoint?.files.get(resolved);
+  let after: string | null = null;
+  try {
+    after = await fs.readFile(resolved, 'utf8');
+  } catch { /* 文件已被删/不存在 */ }
+  return {
+    found: !!snapshot,
+    before: snapshot ? snapshot.content : null,
+    after,
+  };
+}

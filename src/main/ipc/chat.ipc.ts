@@ -392,6 +392,9 @@ export function registerChatHandlers(): void {
         planMode: useAgent && planMode,
         checkpointId,
         onChunk: () => {}, // 暂不需要
+        onContextUsage: useAgent ? (usage) => {
+          if (!win.isDestroyed()) win.webContents.send('agent:context-usage', usage);
+        } : undefined,
       });
       if (useAgent) setActiveConversation(conversationId);
 
@@ -613,6 +616,12 @@ export function registerChatHandlers(): void {
     return { success: true, restored: result.restored };
   });
 
+  // 「查看 Diff」：取某文件在检查点前后的内容（before = 本轮写入前，after = 当前磁盘内容）
+  ipcMain.handle('agent:checkpoint-diff', async (_event, id: string, filePath: string) => {
+    const { getCheckpointDiff } = await import('../agent/checkpoints');
+    return getCheckpointDiff(String(id || ''), String(filePath || ''));
+  });
+
   ipcMain.on('chat:stop', () => {
     for (const [, controller] of activeRequests) {
       controller.abort();
@@ -645,6 +654,50 @@ export function registerChatHandlers(): void {
         pendingGrantContext.delete(payload.id);
       }
       pending.resolve(!!payload.allowed);
+    }
+  });
+
+  /**
+   * 手动压缩（/compact 命令）：对会话消息跑一次 compactForModel。
+   * 返回摘要 + 保留的最近消息，由渲染层重写会话（删旧落新）。
+   * 摘要以 user 角色落库 —— 中途 system 消息部分适配器会拒绝。
+   */
+  ipcMain.handle('chat:compact', (_event, raw: { messages?: unknown; budget?: unknown }) => {
+    try {
+      const list = requireArray(raw?.messages, 'messages', { max: 4000 });
+      const messages = list.map((m: any, i: number) => {
+        const role = requireEnum(m?.role, `messages[${i}].role`, ['system', 'user', 'assistant', 'tool'] as const);
+        const content = m?.content;
+        if (typeof content !== 'string' && !Array.isArray(content)) {
+          throw new ValidationError(`messages[${i}].content`, '消息内容必须是字符串或数组');
+        }
+        return { role, content };
+      });
+      const budgetRaw = optionalNumber(raw?.budget, 'budget', { min: 4_000, max: 200_000, integer: true });
+      const budget = budgetRaw ?? 24_000;
+
+      const { estimateTokens } = require('../agent/compact') as typeof import('../agent/compact');
+      const beforeTokens = messages.reduce((s, m) => s + estimateTokens(m.content), 0);
+      const result = compactForModel(messages, budget);
+      const keptTokens = result.compacted
+        ? result.messages.reduce((s, m) => s + estimateTokens(m.content), 0) + estimateTokens(result.digest)
+        : beforeTokens;
+      logger.info(
+        `/compact: ${messages.length} 条 → ${result.messages.length} 条` +
+          (result.compacted ? `（压缩 ${result.droppedCount} 条，${beforeTokens} → 约 ${keptTokens} tokens）` : '（未超预算，无需压缩）'),
+      );
+      return {
+        compacted: result.compacted,
+        digest: result.digest,
+        kept: result.messages,
+        droppedCount: result.droppedCount,
+        beforeTokens,
+        savedTokens: result.compacted ? Math.max(0, beforeTokens - keptTokens) : 0,
+      };
+    } catch (e) {
+      const msg = isValidationError(e) ? e.message : '压缩请求参数不合法';
+      logger.warn(`chat:compact 失败: ${msg}`);
+      return { compacted: false, digest: '', kept: [], droppedCount: 0, error: msg };
     }
   });
 

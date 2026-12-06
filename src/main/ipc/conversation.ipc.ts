@@ -113,6 +113,21 @@ export function registerConversationHandlers(): void {
     });
   });
 
+  ipcMain.handle('msg:create', (_event, data: { id?: string; conversationId?: string; role?: string; content?: string; createdAt?: number }) => {
+    const id = data?.id || uuidv4();
+    const conversationId = String(data?.conversationId || '');
+    const role = String(data?.role || 'user');
+    const content = String(data?.content ?? '');
+    if (!conversationId || !['user', 'assistant', 'system'].includes(role)) return { success: false };
+    const createdAt = Number(data?.createdAt) || Math.floor(Date.now() / 1000);
+    execute(
+      'INSERT OR REPLACE INTO messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      [id, conversationId, role, content, createdAt]
+    );
+    execute('UPDATE conversations SET updated_at = ? WHERE id = ?', [createdAt, conversationId]);
+    return { success: true, id };
+  });
+
   ipcMain.handle('msg:delete', (_event, id: string) => {
     if (!id || typeof id !== 'string') return { success: false };
     execute('DELETE FROM messages WHERE id = ?', [id]);

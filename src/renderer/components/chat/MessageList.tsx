@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import MessageBubble, { type ChatMessageView } from './MessageBubble';
+import { ErrorBoundary } from '../ErrorBoundary';
 import type { ChatMessage } from '../../stores/chat-store';
 
 interface MessageListProps {
@@ -55,19 +56,23 @@ export function MessageList({
       segments: msg.segments,
       toolCalls: msg.toolCalls,
       permission: msg.permission,
+      images: msg.images,
+      isError: msg.isError,
+      errorMessage: msg.errorMessage,
       createdAt: msg.createdAt,
       streaming: (msg.isStreaming ?? false) || (isStreaming && isLast),
     };
 
     return (
-      <MessageBubble
-        key={msg.id}
-        message={view}
-        onCopy={onCopy}
-        onRegenerate={isLast ? () => onRegenerate?.(msg) : undefined}
-        onEdit={msg.role === 'user' && !isStreaming && onEditUser ? (text) => onEditUser(msg, index) : undefined}
-        onPermissionRespond={onPermissionRespond}
-      />
+      <ErrorBoundary key={msg.id} variant="inline">
+        <MessageBubble
+          message={view}
+          onCopy={onCopy}
+          onRegenerate={isLast ? () => onRegenerate?.(msg) : undefined}
+          onEdit={msg.role === 'user' && !isStreaming && onEditUser ? (text) => onEditUser(msg, index) : undefined}
+          onPermissionRespond={onPermissionRespond}
+        />
+      </ErrorBoundary>
     );
   };
 

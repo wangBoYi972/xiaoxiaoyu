@@ -124,6 +124,19 @@ export interface ElectronAPI {
 
   listMessages: (conversationId: string) => Promise<Message[]>;
   deleteMessage: (id: string) => Promise<{ success: boolean }>;
+
+  createMessage: (data: { id?: string; conversationId?: string; role?: string; content?: string; createdAt?: number }) =>
+    Promise<{ success: boolean; id?: string }>;
+
+  compactHistory: (messages: Array<{ role: string; content: string | any[] }>, budget?: number) => Promise<{
+    compacted: boolean;
+    digest?: string;
+    kept?: Array<{ role: string; content: string | any[] }>;
+    droppedCount?: number;
+    beforeTokens?: number;
+    savedTokens?: number;
+    error?: string;
+  }>;
   searchMessages: (query: string, userId?: number | string, limit?: number) => Promise<Array<{
     id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
   }>>;
@@ -149,6 +162,11 @@ export interface ElectronAPI {
   maximizeWindow: () => void;
   closeWindow: () => void;
   isMaximized: () => Promise<boolean>;
+  /** 选区截图覆盖窗专用：回传框选矩形（DIP）或取消 */
+  screenshotSelectRect: (rect: { x: number; y: number; width: number; height: number }) => void;
+  screenshotCancel: () => void;
+  /** 截屏提问：抓主显示器画面，返回 JPEG base64（失败时 success=false + error） */
+  captureScreen: () => Promise<{ success: boolean; data?: string; mimeType?: string; name?: string; error?: string; canceled?: boolean }>;
   openAgentWindow: (workspacePath?: string) => Promise<boolean>;
   openIdeWindow: (workspacePath?: string) => Promise<boolean>;
   onIdeWorkspace: (callback: (workspacePath: string) => void) => () => void;
@@ -205,8 +223,17 @@ export interface ElectronAPI {
     byConversation: Array<{ conversationId: string; calls: number; inputTokens: number; outputTokens: number }>;
   }>;
   undoCheckpoint: (id: string) => Promise<{ success: boolean; error?: string; restored?: string[] }>;
+  /** 「查看 Diff」：文件在本轮检查点前后的内容（found=false 表示检查点已失效或不包含该文件） */
+  checkpointDiff: (id: string, filePath: string) => Promise<{ found: boolean; before: string | null; after: string | null }>;
   latestCheckpoint: (cwd: string) => Promise<{ id: string; files: string[] } | null>;
   onAgentCheckpoint: (callback: (payload: { id: string; files?: string[] }) => void) => () => void;
+  /** Agent 每轮迭代回报的上下文用量（token 为粗估） */
+  onContextUsage: (callback: (usage: {
+    usedTokens: number;
+    contextWindow: number;
+    breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
+    compacted: boolean;
+  }) => void) => () => void;
   onAgentAutoCommit: (callback: (payload: { hash: string; message: string; files: number }) => void) => () => void;
   searchMentions: (cwd: string, query: string) => Promise<{ success: boolean; error?: string; hits: Array<{ kind: 'file' | 'symbol'; path: string; line?: number; label: string }> }>;
   git: {

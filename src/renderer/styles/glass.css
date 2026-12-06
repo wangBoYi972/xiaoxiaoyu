@@ -419,6 +419,46 @@
   color: var(--text-tertiary);
 }
 
+/* 后台操作归并块：连续只读工具收成一行摘要，点击展开明细 */
+.tool-group {
+  border-radius: var(--r-md);
+  border: 1px dashed var(--g-stroke);
+  background: transparent;
+  margin: 6px 0;
+  overflow: hidden;
+  transition: border-color var(--dur) var(--ease);
+}
+.tool-group:hover { border-color: var(--g-stroke-strong); }
+.tool-group[data-status='error'] { border-color: var(--danger-border); }
+
+.tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.tool-group-head:hover { background: var(--g-hover); }
+
+.tool-group-label {
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.tool-group-summary {
+  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tool-group-body { padding: 0 8px 4px; }
+.tool-group-body .tool-block { margin: 4px 0; }
+
 /* 终端输出样式 —— 配色全部走 --code-* 变量，
    否则深色调的红/绿（#fca5a5 / #86efac）落在浅底上会糊掉 */
 .term-out {
@@ -580,10 +620,39 @@
   border-color: rgba(124, 157, 255, 0.34);
   color: var(--text-primary);
 }
+/* 用户随消息发送的图片：气泡内网格展示，点击放大 */
+.msg-img-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.msg-img {
+  display: block;
+  max-width: 220px;
+  max-height: 180px;
+  border-radius: 10px;
+  border: 1px solid var(--g-stroke);
+  object-fit: cover;
+  cursor: zoom-in;
+}
 .msg-bubble.agent {
   background: var(--g-panel);
   color: var(--text-primary);
 }
+/* 空消息占位：模型没返回文本 / 请求失败，避免出现空气泡 */
+.msg-bubble.is-empty {
+  padding: 8px 14px;
+  border-style: dashed;
+}
+.msg-empty-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-quaternary);
+  line-height: 1.5;
+}
+.msg-empty-hint.is-error { color: var(--danger); }
 
 /* 消息元信息 */
 .msg-meta {
@@ -3175,6 +3244,300 @@
 .slash-desc {
   font-size: 12px;
   color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== 上下文用量弹层 ===== */
+.ctx-usage-card {
+  width: 280px;
+  padding: 4px 2px;
+}
+.ctx-usage-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  padding: 18px 4px;
+  text-align: center;
+}
+.ctx-usage-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.ctx-usage-pct {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.5px;
+}
+.ctx-usage-sub {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ctx-usage-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--g-stroke);
+}
+.ctx-usage-seg {
+  height: 100%;
+  min-width: 3px;
+}
+.ctx-usage-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ctx-usage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ctx-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.ctx-label {
+  color: var(--text-secondary);
+  flex: 1;
+}
+.ctx-val {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.ctx-usage-note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #5b8ff9;
+}
+.ctx-usage-divider {
+  border-top: 1px solid var(--g-stroke);
+  margin: 12px 0;
+}
+.ctx-usage-footer-title {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  display: block;
+  text-align: center;
+  margin-bottom: 8px;
+}
+.ctx-size-row {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+.ctx-size-chip {
+  font-size: 12px;
+  padding: 2px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.ctx-size-chip.active {
+  background: rgba(79, 124, 255, 0.18);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* ===== 输入框上方：已选技能 / MCP 服务器芯片行 ===== */
+.composer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+.composer-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--g-panel);
+  border: 1px solid var(--g-stroke);
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: default;
+  line-height: 1.5;
+}
+.composer-tag.clickable {
+  cursor: pointer;
+}
+/* 技能芯片的删除按钮（聊天中可移除已选技能） */
+.composer-tag-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: -2px;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.composer-tag-x:hover {
+  background: var(--g-stroke);
+  color: var(--text-primary);
+}
+.composer-tag-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-tertiary);
+}
+.composer-tag-dot.running {
+  background: #34c77b;
+}
+.composer-tag-dot.error {
+  background: #e5484d;
+}
+.composer-tag-count {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* 工具卡片上的「查看 Diff」小按钮 */
+.tool-diff-btn {
+  font-size: 11px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  line-height: 1.6;
+}
+
+/* 消息级错误边界占位卡（单条消息渲染崩溃时不拖垮整个界面） */
+.msg-error-card {
+  margin: 4px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed #e5484d;
+  background: rgba(229, 72, 77, 0.08);
+  color: var(--text-secondary);
+  font-size: 12px;
+  max-width: 480px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== 「+」菜单：整体限高滚动 ===== */
+.plus-menu-dropdown {
+  max-height: min(520px, 64vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* 技能内联面板（dropdownRender 渲染在根弹层内，不经过 AntD 子菜单，滚动必然生效） */
+.plus-flyout-skills {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* 技能二级视图：替换整个菜单内容，自带返回按钮 */
+.plus-flyout-skills.skills-view {
+  padding: 4px;
+  min-width: 260px;
+}
+.plus-flyout-back {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  margin-bottom: 2px;
+  border: 0;
+  border-bottom: 1px solid var(--g-stroke);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.plus-flyout-back:hover {
+  color: var(--text-primary);
+}
+.plus-skills-empty {
+  padding: 12px 10px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.plus-flyout-skills-title {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  position: sticky;
+  top: 0;
+  background: var(--g-panel);
+}
+.plus-flyout-skills .master-skill-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.plus-flyout-skills .master-skill-item:hover {
+  background: var(--g-stroke);
+}
+.plus-flyout-skills .master-skill-item.active {
+  background: rgba(79, 124, 255, 0.14);
+}
+/* 技能二级菜单：跟主菜单同一套底色，列表限高，技能多时上下滚动 */
+.plus-skills-submenu.ant-dropdown-menu-submenu-popup,
+.plus-skills-submenu {
+  max-height: min(420px, 60vh);
+  overflow: hidden;
+}
+.plus-skills-submenu .ant-dropdown-menu {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--g-overlay) !important;
+}
+.plus-skills-submenu .master-skill-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.plus-skills-submenu .master-skill-desc {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+/* 「技能」条目右侧显示当前选中技能名 */
+.plus-skills-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 1;
+}
+.plus-skills-current {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

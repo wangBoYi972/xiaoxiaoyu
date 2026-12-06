@@ -10,7 +10,7 @@ const { Text } = Typography;
 
 /**
  * Agent 编排状态面板：计划 / 任务清单 / 子代理。
- * 挂在聊天区顶部，有内容时才显示，跟消息流并行。
+ * 挂在消息流末尾（最后一条消息之后），跟着聊天滚动，不钉在顶部。
  */
 export function AgentOrchestrationPanel() {
   const plan = useAgentStateStore((s) => s.plan);

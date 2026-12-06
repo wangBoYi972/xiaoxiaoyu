@@ -21,6 +21,7 @@ import { registerMcpTools, buildMcpHint } from './mcp-tools';
 import { buildMemoryPrompt } from './memory';
 import { getPermissionConfig } from './permissions';
 import { SamplingBudget, SamplingQuotaExceeded, loadQuotaFromSettings } from './sampling-budget';
+import { getDatabase } from '../store/database';
 import { pathToFileURL } from 'url';
 import path from 'path';
 
@@ -51,7 +52,31 @@ interface AgentRunOptions {
   planMode?: boolean;
   /** 子代理递归深度：>0 时不再注册 task 工具，避免无限派生 */
   depth?: number;
+  /** 每轮迭代前回报上下文用量（渲染层展示 + 阈值自动压缩提示） */
+  onContextUsage?: (usage: ContextUsageInfo) => void;
   onChunk: (chunk: UnifiedStreamChunk) => void;
+}
+
+/** 上下文用量明细（token 均为粗估：字符数 / 3） */
+export interface ContextUsageInfo {
+  /** 本轮将要发送的总 token（系统提示词 + 工具定义 + 对话消息） */
+  usedTokens: number;
+  /** 模型上下文窗口（设置 agent:context_window，默认 128K） */
+  contextWindow: number;
+  breakdown: {
+    /** 系统提示词（不含技能段） */
+    system: number;
+    /** 内置工具及子智能体定义 */
+    tools: number;
+    /** 连接器及 MCP 工具定义 */
+    mcp: number;
+    /** 技能系统提示词 */
+    skills: number;
+    /** 对话消息 */
+    messages: number;
+  };
+  /** 本轮是否触发了自动压缩 */
+  compacted: boolean;
 }
 
 const MAX_ITERATIONS = 20;
@@ -68,8 +93,24 @@ const PLAN_BLOCKED_OUTPUT =
   '然后调用 plan 工具提交计划；用户批准后即可解除限制开始执行。';
 /** 同一批只读工具的最大并发数（再高收益递减，且会挤占文件句柄） */
 const TOOL_CONCURRENCY = Number(process.env.XXY_TOOL_CONCURRENCY || 6);
-/** 上下文预算（token）。超预算时把旧消息压成摘要，避免长任务中途爆窗。 */
-const CONTEXT_BUDGET = Number(process.env.XXY_CONTEXT_BUDGET || 80_000);
+/** 上下文预算（token）。超预算时把旧消息压成摘要，避免长任务中途爆窗。
+ *  默认取模型上下文窗口的 80%（agent:context_window 设置，默认 128K）；env 兜底。 */
+function readContextWindow(): number {
+  const fromEnv = Number(process.env.XXY_CONTEXT_WINDOW || 0);
+  if (fromEnv > 0) return fromEnv;
+  try {
+    const db = getDatabase();
+    const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+    let value: string | null = null;
+    stmt.bind(['agent:context_window']);
+    if (stmt.step()) value = stmt.getAsObject()?.value ?? null;
+    stmt.free();
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 8_000) return n;
+  } catch { /* 数据库不可用时走默认值 */ }
+  return 128_000;
+}
+
 /** 历史摘要的硬上限，防止多轮压缩后摘要本身无限膨胀 */
 const DIGEST_MAX_CHARS = 4_000;
 
@@ -134,6 +175,7 @@ function buildAgentSystemPrompt(cwd: string, sandboxRoot?: string): string {
     '12. 改动涉及 2 个以上文件（改接口 + 改调用方、重命名、批量重构）一律用 apply_patch 一次提交，不要拆成多次 edit_file——中间态会让项目编译不过。',
     '13. 动手前若有同名/同领域的技能，先 use_skill 取回说明再执行；技能声明了 allowed-tools / allowed-commands 时，范围内的操作不弹窗，范围外的副作用工具会被直接拒绝（严格模式），此时要么换技能，要么请用户放宽。',
     '14. 运行技能脚本时，use_skill 会给出已扫描到的真实脚本路径与可直接执行的命令；照抄即可，并给 run_command 传 cwd（技能目录，相对工作区），不要自己拼绝对路径或猜解释器。',
+    '15. 面向用户的回复用自然语言叙述，像资深工程师当面汇报：说清做了什么、为什么这么做、结果如何。不要在正文里堆砌工具名、参数、JSON 或命令行日志（工具调用由界面以卡片展示，正文重复一遍是噪声）。过程性的话（"我现在去读文件"）一句带过即可，把篇幅留给结论和关键信息。',
   ].join('\n');
 }
 
@@ -535,9 +577,10 @@ export class AgentRunner {
       }
       logger.info(`Agent iteration ${iteration}: 发送 ${messages.length} 条消息, ${tools.length} 个工具`);
 
-      // 上下文压缩：超预算就把早期消息压成摘要。
+      // 上下文压缩：超过「上下文窗口 × 80%」就把早期消息压成摘要（自动压缩）。
       // 摘要并入 systemPrompt 而不是插进消息数组 —— 部分适配器不允许中途出现 system 角色。
-      const packed = compactForModel(messages as any, CONTEXT_BUDGET);
+      const contextWindow = readContextWindow();
+      const packed = compactForModel(messages as any, Math.floor(contextWindow * 0.8));
       if (packed.compacted) {
         if (packed.digest) {
           const merged = `${packed.digest}\n\n${compactDigest}`.trim();
@@ -551,6 +594,27 @@ export class AgentRunner {
       const effectiveSystem = compactDigest
         ? [systemPrompt, compactDigest].filter(Boolean).join('\n\n')
         : systemPrompt;
+
+      // 上下文用量回报（每轮迭代一次，口径与压缩预算一致：字符数 / 3）
+      if (options.onContextUsage) {
+        const skillTokens = Math.min(estimateTokens(String(systemPrompt || '')), estimateTokens(String(effectiveSystem || '')));
+        const systemTokens = estimateTokens(String(effectiveSystem || '')) - skillTokens;
+        const isMcp = (t: any) => String(t?.name || '').startsWith('mcp_');
+        const tokensOf = (list: any[]) => Math.ceil(list.reduce((s, t) => s + JSON.stringify(t).length, 0) / 3);
+        const breakdown = {
+          system: systemTokens,
+          tools: tokensOf(tools.filter((t: any) => !isMcp(t))),
+          mcp: tokensOf(tools.filter((t: any) => isMcp(t))),
+          skills: skillTokens,
+          messages: (messages as any[]).reduce((s, m) => s + estimateTokens(String(m.content ?? '')), 0),
+        };
+        options.onContextUsage({
+          usedTokens: breakdown.system + breakdown.tools + breakdown.mcp + breakdown.skills + breakdown.messages,
+          contextWindow,
+          breakdown,
+          compacted: packed.compacted,
+        });
+      }
 
       const assistantText: string[] = [];
       const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];

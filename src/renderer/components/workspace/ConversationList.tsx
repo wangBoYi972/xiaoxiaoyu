@@ -161,9 +161,11 @@ const ConversationList: React.FC = () => {
           onClick={async () => {
             try {
               const result = await api.workspace.open();
-              if (result) {
+              // IPC 返回 { success, workspace } 包装对象，必须解包 workspace，
+              // 否则把包装对象整个塞进 store，fileTree 变 undefined 渲染即崩（t is not iterable）
+              if (result?.success && result.workspace) {
                 // 走 workspace store：文件树 / 顶部标签 / 输入区 chips 一起更新
-                setWorkspace(result);
+                setWorkspace(result.workspace);
                 loadConversations();
               }
             } catch {}

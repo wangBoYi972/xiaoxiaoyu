@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { message } from 'antd';
 import {
   CaretRightOutlined,
   CheckCircleFilled,
@@ -12,6 +13,7 @@ import {
   PlayCircleOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import { tabId, useWorkspaceStore } from '../../stores/workspace-store';
 
 /**
  * 工具调用块 — 展示 Agent 的一次工具执行
@@ -141,6 +143,43 @@ const ToolCallBlock: React.FC<Props> = ({ call, defaultOpen }) => {
   const summary = meta.summarize(argsObj);
   const isRunning = call.status === 'running' || call.status === 'pending';
   const [open, setOpen] = useState(defaultOpen ?? false);
+  const [openingDiff, setOpeningDiff] = useState(false);
+
+  /** 写文件类工具成功后，可在独立 Tab 里并排查看改动 */
+  const canViewDiff = ['write_file', 'edit_file', 'apply_patch'].includes(call.name) && call.status === 'success';
+
+  const openDiffTab = async () => {
+    const filePath = argsObj?.path || argsObj?.file_path;
+    if (!filePath || openingDiff) return;
+    setOpeningDiff(true);
+    try {
+      // 找本轮最近的工作区检查点，拿「写入前 vs 当前」的内容
+      const ws = useWorkspaceStore.getState().workspace;
+      let diff: { found: boolean; before: string | null; after: string | null } | undefined;
+      if (ws) {
+        const cp = await window.electronAPI?.latestCheckpoint?.(ws.path);
+        if (cp?.id) diff = await window.electronAPI?.checkpointDiff?.(cp.id, String(filePath));
+      }
+      if (!diff) diff = await window.electronAPI?.checkpointDiff?.('', String(filePath));
+      if (diff && !diff.found) {
+        void message.warning('本轮检查点已失效，改前内容不可用（将对比空文件）');
+      }
+      const p = String(filePath);
+      const name = p.split(/[\\/]/).pop() || p;
+      const store = useWorkspaceStore.getState();
+      const tab = {
+        id: tabId(),
+        type: 'diff' as const,
+        title: `Diff · ${name}`,
+        filePath: p,
+        originalContent: diff?.before ?? '',
+        content: diff?.after ?? '',
+      };
+      store.addTab(tab);
+      store.setActiveTab(tab.id);
+    } catch { /* 打开失败不打断阅读 */ }
+    finally { setOpeningDiff(false); }
+  };
 
   // 运行中自动展开，结束后可保持展开
   const expanded = isRunning || open;
@@ -162,6 +201,15 @@ const ToolCallBlock: React.FC<Props> = ({ call, defaultOpen }) => {
         <span className="tool-name">{meta.label}</span>
         {summary && <span className="tool-arg" title={summary}>{summary}</span>}
         <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          {canViewDiff && (
+            <button
+              className="g-chip tool-diff-btn"
+              title="在新标签页并排查看这次改动"
+              onClick={(e) => { e.stopPropagation(); void openDiffTab(); }}
+            >
+              <DiffOutlined /> {openingDiff ? '打开中…' : '查看 Diff'}
+            </button>
+          )}
           {call.durationMs !== undefined && call.status !== 'running' && (
             <span style={{ fontSize: 10.5, color: 'var(--text-quaternary)', fontFamily: 'monospace' }}>
               {call.durationMs}ms

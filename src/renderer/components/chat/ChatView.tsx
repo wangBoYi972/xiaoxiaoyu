@@ -5,6 +5,7 @@ import api from '../../../api';
 import { useChatStore, type ChatMessage } from '../../stores/chat-store';
 import { useConversationStore } from '../../stores/conversation-store';
 import { useWorkspaceStore } from '../../stores/workspace-store';
+import { useAgentStateStore } from '../../stores/agent-state-store';
 import { respondPermission } from '../../agent-bridge';
 import { MessageList } from './MessageList';
 import { InputArea } from './InputArea';
@@ -38,6 +39,8 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
   const messageListRef = useRef<HTMLDivElement>(null);
   // 项目名的唯一真源是 workspace store（localStorage 只用于启动时恢复上次项目）
   const projectName = useWorkspaceStore(s => s.workspace?.name || '');
+  // 编排面板（计划/任务/子代理）挂在消息流末尾：它长高时也要触发跟随滚动
+  const orchSize = useAgentStateStore(s => (s.plan ? 1 : 0) + s.todos.length + s.subagents.length);
 
   // 会话切换：
   //  · 同一条会话且消息已在内存（从文件标签切回来）→ 不动，避免打断流式/重复加载
@@ -108,7 +111,7 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
     forceScrollRef.current = false;
     if (!atBottomRef.current && !force) return;
     requestAnimationFrame(() => scrollToBottom(false));
-  }, [messages.length, isStreaming ? messages[messages.length - 1]?.content?.length : null, scrollToBottom]);
+  }, [messages.length, orchSize, isStreaming ? messages[messages.length - 1]?.content?.length : null, scrollToBottom]);
 
   /** 导出当前会话为 Markdown 文件 */
   const handleExport = () => {
@@ -142,7 +145,6 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
   return (
     <div className={`chat-root ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
       <div ref={messageListRef} className="chat-scroll g-scroll" onScroll={handleChatScroll}>
-        <AgentOrchestrationPanel />
         {/* 空会话居中欢迎 */}
         {!messages.length && layout !== 'agent' && (
           <div className="chat-empty">
@@ -186,6 +188,8 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
             useChatStore.getState().requestRegenerate();
           }}
         />
+        {/* 编排面板放在消息流末尾：跟着聊天滚动，而不是钉在顶部 */}
+        <AgentOrchestrationPanel />
       </div>
 
       {/* 底部输入区 */}
