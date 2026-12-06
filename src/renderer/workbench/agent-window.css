@@ -1,0 +1,131 @@
+.agent-win.wb-shell {
+  background: transparent;
+}
+
+.agent-side {
+  width: 240px;
+  margin-right: 8px;
+}
+
+.agent-side-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border-top: 1px solid var(--g-stroke);
+  -webkit-app-region: no-drag;
+}
+
+.agent-sessions {
+  overflow: auto;
+  padding: 6px;
+}
+
+.agent-group {
+  margin-bottom: 10px;
+}
+
+.agent-group-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+}
+
+.agent-caret,
+.agent-group-name {
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.agent-caret {
+  width: 18px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+
+.agent-caret.open {
+  transform: rotate(90deg);
+}
+
+.agent-group-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.agent-group-title.on,
+.agent-group-title:hover {
+  background: var(--g-hover);
+}
+
+.agent-group-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-session {
+  display: block;
+  width: 100%;
+  margin: 1px 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-session.on,
+.agent-session:hover {
+  background: var(--g-hover);
+  color: var(--text-primary);
+}
+
+.agent-session-empty {
+  padding: 8px 10px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.agent-win .chat-root.is-agent-empty {
+  justify-content: center;
+}
+
+.agent-win .chat-root.is-agent-empty .chat-scroll {
+  flex: 0 0 auto;
+  order: 1;
+  overflow: visible;
+}
+
+.agent-win .chat-root.is-agent-empty .chat-composer-wrap {
+  order: 2;
+  max-width: 760px;
+}
+
+.agent-win .agent-cook {
+  height: auto;
+  margin-bottom: 8px;
+}
+
+.agent-win .agent-cook .chat-empty-title {
+  font-size: 28px;
+  font-weight: 560;
+}

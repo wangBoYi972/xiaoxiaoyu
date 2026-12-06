@@ -1,0 +1,72 @@
+name: 打包并发布 Windows 安装包
+
+# 用法：把版本号写进 package.json 的 version，提交后打标签推上去即可
+#   git tag v3.1.0 && git push origin v3.1.0
+# 也可以在 GitHub 网页 → Actions → 本工作流 → Run workflow 手动触发
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 安装依赖
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
+
+      # 注入值不输出到日志，但会进入安装包并可被提取。
+      # 未配置 Secrets 时生成空值，不含内置邮箱。
+      - name: 注入内置发件邮箱
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+        run: node scripts/generate-smtp-preset.cjs
+
+      - name: 构建渲染层
+        run: npm run build:renderer
+
+      - name: 构建主进程并运行回归测试
+        run: npm test
+
+      - name: 数据库持久化故障回归
+        run: node _test/database-persistence-check.cjs
+
+      - name: 打包安装包
+        run: npx electron-builder --win --x64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # 注意：这里**不要**设 ELECTRON_BUILDER_BINARIES_MIRROR。
+          # 那个 npmmirror 镜像是给国内本机打包用的；GitHub Actions 在海外，
+          # 走 npmmirror 反而慢到超时（v3.1.0 首次构建就是卡死在这一步），
+          # 让它用默认的 GitHub 源下载即可。
+
+      - name: 生成校验值
+        shell: bash
+        run: |
+          cd release
+          ls -l *.exe
+          sha256sum *.exe > sha256.txt
+          cat sha256.txt
+
+      - name: 发布到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+            release/sha256.txt
+          generate_release_notes: true

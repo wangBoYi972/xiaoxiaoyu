@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#1a2420" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>小小榆 v3.3.5 - 深海 AI 智能助手</title>
+  <style>
+    html, body { margin: 0; background: #1a2420; }
+    #boot-splash {
+      position: fixed; inset: 0; z-index: 99999;
+      background: #12161e;
+      overflow: hidden;
+      transition: opacity 0.6s ease;
+    }
+    #boot-splash.hide { opacity: 0; pointer-events: none; }
+    #boot-v {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      object-fit: cover;
+      background: #12161e;
+    }
+  </style>
+</head>
+<body>
+  <div id="boot-splash">
+    <video id="boot-v" src="boot-live.mp4" autoplay muted playsinline preload="auto"></video>
+  </div>
+  <script>
+    (function () {
+      var root = document.getElementById('boot-splash');
+      var video = document.getElementById('boot-v');
+      if (!root) return;
+      var appReady = false;
+      var shotDone = false;
+      var done = false;
+      function hide() {
+        if (done || !appReady || !shotDone) return;
+        done = true;
+        root.classList.add('hide');
+        setTimeout(function () {
+          if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+          root.remove();
+        }, 620);
+      }
+      if (video) {
+        video.addEventListener('ended', function () { shotDone = true; hide(); });
+        video.addEventListener('error', function () { shotDone = true; hide(); });
+        var play = function () { video.play().catch(function () {}); };
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          video.addEventListener('loadeddata', function () { video.pause(); });
+          shotDone = true;
+        }
+        play();
+      } else shotDone = true;
+      setTimeout(function () { shotDone = true; hide(); }, 8000);
+      window.addEventListener('app-ready', function () { appReady = true; hide(); });
+    })();
+  </script>
+  <div id="root"></div>
+  <script type="module" src="/src/renderer/main.tsx"></script>
+</body>
+</html>
