@@ -8,6 +8,7 @@ pnpm-debug.log*
 # 构建产物
 dist/
 release/
+release-333/
 *.exe
 *.dmg
 *.zip
