@@ -219,6 +219,7 @@ export interface ApiTransport {
   deleteConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;
   pinConversation(id: string, pinned: boolean): Promise<void>;
+  autoConversationTitle(data: { conversationId: string; providerId: string; modelId: string; userText: string; assistantText?: string }): Promise<string | null>;
 
   // ========== Messages ==========
   listMessages(conversationId: string): Promise<Message[]>;

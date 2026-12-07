@@ -99,6 +99,9 @@ export class IpcTransport implements ApiTransport {
   async pinConversation(id: string, pinned: boolean): Promise<void> {
     return this.api.pinConversation(id, pinned, this.currentUserId());
   }
+  async autoConversationTitle(data: { conversationId: string; providerId: string; modelId: string; userText: string; assistantText?: string }): Promise<string | null> {
+    return this.api.autoConversationTitle(data);
+  }
 
   // ========== Messages ==========
   async listMessages(conversationId: string): Promise<Message[]> {

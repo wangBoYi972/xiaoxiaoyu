@@ -1,6 +1,6 @@
 {
   "name": "xiaoxiaoyu",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "description": "小小榆 - 多模型AI桌面助手",
   "main": "dist/main/index.js",
   "scripts": {

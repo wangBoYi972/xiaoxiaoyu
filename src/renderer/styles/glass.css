@@ -694,6 +694,12 @@
   border-color: rgba(124, 157, 255, 0.5);
   box-shadow: var(--g-shadow-lg), 0 0 0 4px var(--accent-soft);
 }
+/* 拖拽文件悬停在输入框上时的提示 */
+.composer.is-dragover {
+  border-color: var(--accent);
+  border-style: dashed;
+  box-shadow: var(--g-shadow-lg), 0 0 0 4px var(--accent-soft);
+}
 .composer-input {
   width: 100%;
   border: none;
@@ -1474,6 +1480,25 @@
   white-space: pre-wrap;
   backdrop-filter: blur(calc(var(--g-blur) * 0.6));
   -webkit-backdrop-filter: blur(calc(var(--g-blur) * 0.6));
+}
+
+/* 会话内跨天日期分隔条（WorkBuddy 式时间线） */
+.chat-day-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 720px;
+  margin: 18px auto 10px;
+  color: var(--text-quaternary);
+  font-size: 11px;
+  user-select: none;
+}
+.chat-day-divider::before,
+.chat-day-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--g-stroke);
 }
 
 /* 底部输入区容器 */

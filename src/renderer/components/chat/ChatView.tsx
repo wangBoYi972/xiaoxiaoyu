@@ -51,6 +51,9 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
     if (conversationId && store.conversationId === conversationId && store.messages.length > 0) {
       return;
     }
+    // 编排状态（计划/待办/子代理）跟着会话走：切到另一个会话就清空展示，
+    // 避免上一个会话的 plan 漏进新会话（主进程广播到达前先给空态）
+    useAgentStateStore.getState().reset();
     setConversationId(conversationId || null);
     if (!conversationId) {
       clearMessages();
@@ -65,6 +68,7 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
           role: m.role as ChatMessage['role'],
           content: m.content,
           createdAt: m.createdAt,
+          tokenCount: m.tokenCount,
           // 新版消息有结构化轨迹就按卡片还原；老消息字段为空，继续用纯文本 content
           segments: m.segmentsJson ? parseStored<any[]>(m.segmentsJson, []) : undefined,
           toolCalls: m.toolCallsJson ? parseStored<Record<string, any>>(m.toolCallsJson, {}) : undefined,

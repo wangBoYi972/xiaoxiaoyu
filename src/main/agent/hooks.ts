@@ -39,13 +39,20 @@ function runCommand(command: string, env: Record<string, string>, timeout = 1500
   });
 }
 
+/** 空命令钩子直接忽略：UI 允许先建占位行，未填命令时不应触发 exec('') 报错 */
+function validHooks(hooks: HookConfig[], event: HookConfig['event'], tool: string): HookConfig[] {
+  return hooks.filter(
+    (h) => h.enabled && h.event === event && (!h.tool || h.tool === tool) && typeof h.command === 'string' && h.command.trim() !== '',
+  );
+}
+
 /** PreToolUse：非零退出码会拦截工具，stderr 作为失败原因回传模型 */
 export async function runPreHooks(
   tool: string,
   args: Record<string, unknown>,
   cwd: string,
 ): Promise<{ blocked: boolean; reason: string; injected?: string }> {
-  const hooks = loadHooks().filter((h) => h.enabled && h.event === 'PreToolUse' && (!h.tool || h.tool === tool));
+  const hooks = validHooks(loadHooks(), 'PreToolUse', tool);
   let injected = '';
   for (const hook of hooks) {
     try {
@@ -70,7 +77,7 @@ export async function runPostHooks(
   result: { success: boolean; output: string },
   cwd: string,
 ): Promise<void> {
-  const hooks = loadHooks().filter((h) => h.enabled && h.event === 'PostToolUse' && (!h.tool || h.tool === tool));
+  const hooks = validHooks(loadHooks(), 'PostToolUse', tool);
   for (const hook of hooks) {
     try {
       await runCommand(hook.command, {

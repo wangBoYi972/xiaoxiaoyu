@@ -1,7 +1,12 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 // 暴露给渲染进程的安全 API
 contextBridge.exposeInMainWorld('electronAPI', {
+  // 拖拽文件取绝对路径（Electron ≥32 移除了 File.path，必须走 webUtils）
+  filePathForFile: (file: File) => {
+    try { return webUtils.getPathForFile(file); } catch { return ''; }
+  },
+
   // 聊天
   sendChatMessage: (data: {
     providerId: string;
@@ -148,6 +153,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteConversation: (id: string, userId?: number | string) => ipcRenderer.invoke('conv:delete', id, userId),
   renameConversation: (id: string, title: string, userId?: number | string) => ipcRenderer.invoke('conv:rename', id, title, userId),
   pinConversation: (id: string, pinned: boolean, userId?: number | string) => ipcRenderer.invoke('conv:pin', id, pinned, userId),
+  /** AI 自动生成会话标题；失败返回 null（保留原标题） */
+  autoConversationTitle: (data: { conversationId: string; providerId: string; modelId: string; userText: string; assistantText?: string }) =>
+    ipcRenderer.invoke('conv:auto-title', data),
 
   // 消息管理
   listMessages: (conversationId: string) => ipcRenderer.invoke('msg:list', conversationId),

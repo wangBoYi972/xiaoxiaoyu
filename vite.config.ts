@@ -9,7 +9,10 @@ const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'ut
 export default defineConfig({
   plugins: [
     react(),
-    // 移除 crossorigin 属性：Electron file:// 协议下 crossorigin 会导致模块加载失败
+    // 移除 crossorigin 属性：Electron file:// 协议下 crossorigin 会导致模块加载失败。
+    // 注意：index.html 里不能有内联 <style>（已迁到 public/boot-splash.css）——
+    // vite 6.4.x 下 transformIndexHtml 重新解析 HTML 会丢掉内联 CSS 的 html-proxy 模块，
+    // 报 "No matching HTML proxy module found" 构建失败。
     {
       name: 'remove-crossorigin',
       transformIndexHtml(html) {

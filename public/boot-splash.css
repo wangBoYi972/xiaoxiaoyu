@@ -1,0 +1,15 @@
+/* 启动画面样式（从 index.html 内联迁移：vite 6.4.x html-inline-proxy 与内联 CSS 冲突导致构建失败） */
+html, body { margin: 0; background: #1a2420; }
+#boot-splash {
+  position: fixed; inset: 0; z-index: 99999;
+  background: #12161e;
+  overflow: hidden;
+  transition: opacity 0.6s ease;
+}
+#boot-splash.hide { opacity: 0; pointer-events: none; }
+#boot-v {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  background: #12161e;
+}

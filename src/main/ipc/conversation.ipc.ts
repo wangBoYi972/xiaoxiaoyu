@@ -1,5 +1,7 @@
 import { ipcMain } from 'electron';
 import { getDatabase, saveDatabase } from '../store/database';
+import { decryptApiKey } from '../store/crypto';
+import { logger } from '../utils/logger';
 import { randomUUID as uuidv4 } from 'crypto';
 
 // sql.js 辅助函数
@@ -140,4 +142,92 @@ export function registerConversationHandlers(): void {
       [conversationId]
     );
   });
+
+  // AI 自动会话标题：首条回复完成后由渲染层调用一次。
+  // 用当前 provider 发一个非流式小请求生成 ≤16 字标题；失败静默返回 null（保留原标题）。
+  ipcMain.handle(
+    'conv:auto-title',
+    async (_event, data: { conversationId?: string; providerId?: string; modelId?: string; userText?: string; assistantText?: string }) => {
+      try {
+        const conversationId = String(data?.conversationId || '');
+        const providerId = String(data?.providerId || '');
+        const modelId = String(data?.modelId || '');
+        const userText = String(data?.userText || '').trim().slice(0, 500);
+        if (!conversationId || !providerId || !modelId || !userText) return null;
+
+        // provider 配置读取（与 chat.ipc 同源：provider_configs 表 + 解密）
+        const stmt = getDatabase().prepare(
+          'SELECT api_key_enc, base_url, extra_headers_json FROM provider_configs WHERE id = ? AND enabled = 1'
+        );
+        stmt.bind([providerId]);
+        let apiKey = '';
+        let baseUrl = '';
+        let extraHeaders: Record<string, string> | undefined;
+        if (stmt.step()) {
+          const row = stmt.getAsObject();
+          apiKey = row.api_key_enc ? decryptApiKey(row.api_key_enc as string) : '';
+          baseUrl = String(row.base_url || '');
+          if (row.extra_headers_json) {
+            try { extraHeaders = JSON.parse(row.extra_headers_json as string); } catch {}
+          }
+        }
+        stmt.free();
+        if (providerId === 'ollama' && !baseUrl) baseUrl = 'http://127.0.0.1:11434';
+        if (!baseUrl) return null;
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          ...extraHeaders,
+        };
+        const body = JSON.stringify({
+          model: modelId,
+          messages: [
+            {
+              role: 'system',
+              content: '你是会话标题生成器。根据对话内容生成一个不超过16个字的简短中文标题，概括对话主题。只输出标题本身，不要引号、标点后缀或任何解释。',
+            },
+            {
+              role: 'user',
+              content: `用户消息：${userText}${data?.assistantText ? `\n助手回复摘要：${String(data.assistantText).trim().slice(0, 400)}` : ''}`,
+            },
+          ],
+          temperature: 0.3,
+          max_tokens: 32,
+          stream: false,
+        });
+
+        // baseUrl 可能带或不带 /v1：先按配置原样试，404 再补 /v1（兼容 Ollama 裸地址）
+        const candidates = [`${baseUrl}/chat/completions`, `${baseUrl}/v1/chat/completions`];
+        let text = '';
+        for (const url of candidates) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 20000);
+            const res = await fetch(url, { method: 'POST', headers, body, signal: ctrl.signal });
+            clearTimeout(timer);
+            if (!res.ok) continue;
+            const json: any = await res.json();
+            text = String(json?.choices?.[0]?.message?.content || '').trim();
+            if (text) break;
+          } catch { /* 尝试下一个候选地址 */ }
+        }
+        if (!text) return null;
+
+        // 清理：取首行、去引号/前缀符号、限长
+        const title = text
+          .split('\n')[0]
+          .replace(/^["'「『]+|["'」』。.]+$/g, '')
+          .replace(/^[#\-*\s]+/, '')
+          .slice(0, 24)
+          .trim();
+        if (!title) return null;
+        execute('UPDATE conversations SET title = ? WHERE id = ?', [title, conversationId]);
+        return title;
+      } catch (e: any) {
+        logger.warn(`自动标题生成失败（忽略）: ${e?.message}`);
+        return null;
+      }
+    }
+  );
 }

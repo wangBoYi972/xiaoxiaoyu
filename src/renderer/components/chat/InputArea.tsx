@@ -121,6 +121,27 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     void window.electronAPI?.setSetting?.('agent:selected_skill', id);
   };
 
+  /* ---- 草稿跟随会话（WorkBuddy 式）：每个会话的未发送输入互不覆盖 ---- */
+  const draftMapRef = useRef<Map<string, string>>(new Map());
+  const draftKey = conversationId || '__new__';
+  // 输入变化时记录当前会话草稿
+  useEffect(() => {
+    draftMapRef.current.set(draftKey, input);
+  }, [input, draftKey]);
+  // 切换会话时恢复该会话的草稿（切走再切回，输入框内容还在）
+  const lastDraftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (lastDraftKeyRef.current === draftKey) return;
+    lastDraftKeyRef.current = draftKey;
+    const draft = draftMapRef.current.get(draftKey) ?? '';
+    setInput(draft);
+    const el = textAreaRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    }
+  }, [draftKey]);
+
   useEffect(() => {
     let alive = true;
     api.listSkills().then((items) => {
@@ -248,6 +269,30 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       }
     }
     return [...paths].slice(0, 12);
+  };
+
+  /** 拖拽文件到输入框（WorkBuddy 式）：图片转附件，其它文件进 @ 提及（发送时读内容注入） */
+  const [dragOver, setDragOver] = useState(false);
+  const handleDropFiles = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    for (const file of files.slice(0, 8)) {
+      if (file.type.startsWith('image/')) {
+        const data = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+          reader.readAsDataURL(file);
+        });
+        if (data) setImages((p) => [...p, { data, mimeType: file.type, name: file.name }]);
+      } else {
+        const filePath = (window as any).electronAPI?.filePathForFile?.(file) || '';
+        if (filePath) setMentions((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+        else void message.warning(`无法获取文件路径：${file.name}`);
+      }
+    }
+    void message.success('已添加拖拽的文件');
   };
 
   /** Ctrl+V 粘贴剪贴板截图：有图片项时拦截粘贴事件，转为 base64 附件 */
@@ -426,6 +471,7 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     setStreaming(true);
 
     let convId = conversationId || null;
+    const convCreatedHere = !convId;
     if (!convId && onFirstSend) {
       const newId = await onFirstSend(finalText);
       if (newId) { convId = newId; setConversationId(newId); }
@@ -434,6 +480,15 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       const c = await createConversation(finalText.slice(0, 50), activeModelId, activeProviderId, useWorkspaceStore.getState().workspace?.path);
       convId = c.id;
       setConversationId(convId);
+    }
+
+    // 标签页标题跟随会话：创建会话后立即用首条消息打头，AI 标题生成完成后再覆盖
+    if (convCreatedHere && convId) {
+      const wsNow = useWorkspaceStore.getState();
+      const activeTab = wsNow.tabs.find((t) => t.id === wsNow.activeTabId && t.type === 'chat');
+      if (activeTab) {
+        wsNow.updateTab(activeTab.id, { title: finalText.slice(0, 16) || '对话', conversationId: convId });
+      }
     }
 
     const msgHistory = reuse
@@ -501,6 +556,22 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             for (const message of backup || []) {
               api.deleteMessage(message.id).catch(() => {});
             }
+          } else if (convCreatedHere && convId) {
+            // WorkBuddy 式自动标题：首条回复完成后用当前模型生成 ≤16 字标题（失败静默保留原标题）
+            const lastAssistant = [...useChatStore.getState().messages].reverse().find((m) => m.role === 'assistant');
+            Promise.resolve(api.autoConversationTitle?.({
+              conversationId: convId,
+              providerId: activeProviderId,
+              modelId: activeModelId,
+              userText: finalText,
+              assistantText: lastAssistant?.content || undefined,
+            })).then((title) => {
+              if (!title) return;
+              void useConversationStore.getState().renameConversation(convId!, title);
+              const w2 = useWorkspaceStore.getState();
+              const tab = w2.tabs.find((t) => t.type === 'chat' && t.conversationId === convId);
+              if (tab) w2.updateTab(tab.id, { title });
+            }).catch(() => {});
           }
         } else {
           return;
@@ -870,7 +941,12 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       )}
 
       {/* 玻璃输入容器 */}
-      <div className="composer">
+      <div
+        className={`composer${dragOver ? ' is-dragover' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => void handleDropFiles(e)}
+      >
         {slashOpen && (
           <div className="slash-menu g-scroll">
             {slashHits.map((c, i) => (

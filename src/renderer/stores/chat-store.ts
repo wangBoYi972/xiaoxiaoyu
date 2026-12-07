@@ -21,6 +21,8 @@ export interface ChatMessage {
   isError?: boolean;
   errorMessage?: string;
   createdAt: number;
+  /** 该消息消耗的 token（助手消息落库时写 usage 汇总，用户/老消息为空） */
+  tokenCount?: number;
 
   /* ---------- Agent 模式字段 ----------
      Agent 循环产出这些数据后，MessageBubble 才能渲染出

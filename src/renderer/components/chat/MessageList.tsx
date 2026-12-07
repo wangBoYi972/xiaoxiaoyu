@@ -21,6 +21,26 @@ interface MessageListProps {
 const MAX_RENDERED = 300;
 const PAGE_SIZE = 300;
 
+/** 消息时间戳（秒级，兼容毫秒）转 0 点日期，用于跨天分组 */
+const dayKey = (ts: number): string => {
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
+
+/** 分隔条文案：今天 / 昨天 / 12月5日（跨年带年份） */
+const dayLabel = (ts: number): string => {
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  const d = new Date(ms);
+  const now = new Date();
+  const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+  if (diffDays === 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  const yearPart = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}年` : '';
+  return `${yearPart}${d.getMonth() + 1}月${d.getDate()}日`;
+};
+
 export function MessageList({
   messages,
   isStreaming,
@@ -88,7 +108,21 @@ export function MessageList({
           加载更早的 {Math.min(hidden, PAGE_SIZE)} 条消息（共 {hidden} 条未显示）
         </button>
       )}
-      {visible.map((msg, i) => render(msg, hidden + i, i === visible.length - 1))}
+      {visible.map((msg, i) => {
+        // 跨天时插入日期分隔条（WorkBuddy 式时间线）
+        const prev = i > 0 ? visible[i - 1] : undefined;
+        const showDivider = !prev || dayKey(prev.createdAt) !== dayKey(msg.createdAt);
+        return (
+          <React.Fragment key={msg.id}>
+            {showDivider && (
+              <div className="chat-day-divider">
+                <span>{dayLabel(msg.createdAt)}</span>
+              </div>
+            )}
+            {render(msg, hidden + i, i === visible.length - 1)}
+          </React.Fragment>
+        );
+      })}
     </div>
   );
 }

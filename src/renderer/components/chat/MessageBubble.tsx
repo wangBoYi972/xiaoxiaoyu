@@ -50,7 +50,12 @@ const fmtTime = (ts?: number) => {
   // chat-store 与 chat.ipc 存的都是秒级时间戳（Math.floor(Date.now()/1000)）
   const ms = ts < 1e12 ? ts * 1000 : ts;
   const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  // 跨天的历史消息带上日期，长会话里能看出时间线
+  if (sameDay) return hm;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 };
 
 /* ---------- 工具卡片降噪 ----------

@@ -7,22 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>小小榆 v3.3.5 - 深海 AI 智能助手</title>
-  <style>
-    html, body { margin: 0; background: #1a2420; }
-    #boot-splash {
-      position: fixed; inset: 0; z-index: 99999;
-      background: #12161e;
-      overflow: hidden;
-      transition: opacity 0.6s ease;
-    }
-    #boot-splash.hide { opacity: 0; pointer-events: none; }
-    #boot-v {
-      position: absolute; inset: 0;
-      width: 100%; height: 100%;
-      object-fit: cover;
-      background: #12161e;
-    }
-  </style>
+  <!-- 启动画面样式外链（内联 <style> 会触发 vite 6.4.x html-inline-proxy 构建缺陷） -->
+  <link rel="stylesheet" href="./boot-splash.css">
 </head>
 <body>
   <div id="boot-splash">

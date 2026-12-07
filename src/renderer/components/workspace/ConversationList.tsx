@@ -17,6 +17,21 @@ import { useModelStore } from '../../stores/model-store';
 
 const SHOW_MORE_COUNT = 5;
 
+/** 会话按时间分组（WorkBuddy 式：今天 / 昨天 / 近 7 天 / 近 30 天 / 更早） */
+function timeGroupKey(ts: number | undefined): string {
+  if (!ts) return '更早';
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.floor((startOfDay(now) - startOfDay(d)) / 86400000);
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (diffDays <= 7) return '近 7 天';
+  if (diffDays <= 30) return '近 30 天';
+  return '更早';
+}
+const GROUP_ORDER = ['今天', '昨天', '近 7 天', '近 30 天', '更早'];
+
 interface MessageHit {
   id: string; conversationId: string; conversationTitle: string; role: string; snippet: string; createdAt: number;
 }
@@ -59,14 +74,150 @@ const ConversationList: React.FC = () => {
   );
   const visible = showAll ? filtered : filtered.slice(0, SHOW_MORE_COUNT);
 
-  const openChat = (conv: Conversation) => {
+  // 无搜索时按时间分组展示（置顶组永远在最上面）；搜索时保持平铺便于扫读
+  const grouped: Array<{ key: string; items: Conversation[] }> = (() => {
+    const pinned = filtered.filter((c) => c.isPinned);
+    const rest = filtered.filter((c) => !c.isPinned);
+    const map = new Map<string, Conversation[]>();
+    for (const conv of rest) {
+      const key = timeGroupKey(conv.updatedAt || conv.createdAt);
+      const arr = map.get(key) || [];
+      arr.push(conv);
+      map.set(key, arr);
+    }
+    const groups: Array<{ key: string; items: Conversation[] }> = [];
+    if (pinned.length) groups.push({ key: '置顶', items: pinned });
+    for (const key of GROUP_ORDER) {
+      const items = map.get(key);
+      if (items?.length) groups.push({ key, items });
+    }
+    return groups;
+  })();
+
+  /** 单个会话条目（平铺与分组两种模式共用同一套渲染） */
+  const renderConvItem = (conv: Conversation) => (
+    <div
+      key={conv.id}
+      style={{
+        padding: '8px 10px',
+        borderRadius: 8,
+        cursor: 'pointer',
+        background: hoveredId === conv.id ? 'var(--g-hover)' : 'transparent',
+        transition: 'background 0.12s',
+        position: 'relative',
+      }}
+      onMouseEnter={() => setHoveredId(conv.id)}
+      onMouseLeave={() => setHoveredId(null)}
+      onClick={() => openChat(conv)}
+    >
+      {editingId === conv.id ? (
+        <Input
+          size="small"
+          defaultValue={conv.title}
+          autoFocus
+          style={{ background: 'var(--g-panel-light)', border: '1px solid var(--g-stroke)', color: 'var(--text-primary)', fontSize: 12 }}
+          onChange={(e) => setEditingTitle(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') handleRename(conv.id);
+            if (e.key === 'Escape') setEditingId(null);
+          }}
+        />
+      ) : (
+        <>
+          <div style={{
+            fontSize: 13,
+            color: 'var(--text-primary)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            paddingRight: 36,
+          }}>
+            {conv.isPinned && <PushpinOutlined style={{ fontSize: 11, color: 'var(--primary, #4f7cff)', marginRight: 4, transform: 'rotate(-45deg)' }} />}
+            {conv.title || '未命名'}
+          </div>
+          <div style={{
+            fontSize: 11,
+            color: 'var(--text-quaternary)',
+            marginTop: 2,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+          }}>
+            <ClockCircleOutlined style={{ fontSize: 10 }} />
+            {new Date((conv.updatedAt || conv.createdAt) * 1000).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}
+            {typeof conv.messageCount === 'number' && conv.messageCount > 0 && ` · ${conv.messageCount} 条`}
+          </div>
+        </>
+      )}
+
+      {hoveredId === conv.id && editingId !== conv.id && (
+        <div style={{ position: 'absolute', right: 6, top: 8 }} onClick={(e) => e.stopPropagation()}>
+          <Dropdown menu={convMenu(conv)} trigger={['click']} placement="bottomRight">
+            <Button
+              type="text"
+              size="small"
+              icon={<MoreOutlined />}
+              style={{ color: '#6b7280' }}
+            />
+          </Dropdown>
+        </div>
+      )}
+    </div>
+  );
+
+  /** 会话上下文跟随（WorkBuddy 式）：恢复该会话绑定的项目目录 */
+  const restoreWorkspace = async (conv: Conversation) => {
+    const target = conv.workspacePath;
+    if (!target) return;
+    const ws = useWorkspaceStore.getState();
+    if (ws.workspace?.path === target) return;
+    try {
+      const result = await api.workspace?.getFileTree?.(target);
+      if (result?.success && Array.isArray(result.fileTree)) {
+        // 走 setWorkspace：文件树 / 常驻对话标签 / 输入区 chips 一起切过去
+        useWorkspaceStore.getState().setWorkspace({
+          name: target.split(/[\\/]/).filter(Boolean).pop() || target,
+          path: target,
+          fileTree: result.fileTree,
+        });
+      }
+    } catch { /* 目录已不存在或未授权时静默跳过，不阻断打开会话 */ }
+  };
+
+  /** 会话上下文跟随：恢复该会话当时使用的供应商与模型 */
+  const restoreModel = (conv: Conversation) => {
+    if (!conv.providerId || !conv.modelId) return;
+    const ms = useModelStore.getState();
+    if (ms.activeProviderId === conv.providerId && ms.activeModelId === conv.modelId) return;
+    const provider = ms.providers.find((p) => p.id === conv.providerId);
+    if (!provider || (!provider.enabled && provider.id !== 'ollama')) return;
+    ms.setActiveProvider(conv.providerId);
+    ms.setActiveModel(conv.modelId);
+  };
+
+  const openChat = async (conv: Conversation) => {
+    // 先切目录（不同项目会重建标签页），再打开该会话的标签，避免标签被清掉
+    let switchedProject = false;
+    const wsBefore = useWorkspaceStore.getState();
+    if (conv.workspacePath && wsBefore.workspace?.path !== conv.workspacePath) {
+      await restoreWorkspace(conv);
+      switchedProject = useWorkspaceStore.getState().workspace?.path === conv.workspacePath;
+    }
     addTab({
       id: tabId(),
       type: 'chat',
       title: conv.title || '对话',
       conversationId: conv.id,
     });
+    // 切项目时 setWorkspace 会附赠一个空的常驻「对话」标签：既然用户明确打开了旧会话，把它收掉
+    if (switchedProject) {
+      const wsNow = useWorkspaceStore.getState();
+      const emptyChat = wsNow.tabs.find((t) => t.type === 'chat' && !t.conversationId && t.id !== wsNow.activeTabId);
+      if (emptyChat) wsNow.removeTab(emptyChat.id);
+    }
     setActive(conv.id);
+    restoreModel(conv);
   };
 
   const handleNewChat = () => {
@@ -195,97 +346,51 @@ const ConversationList: React.FC = () => {
         <div style={{ fontSize: 11, color: 'var(--text-quaternary)', padding: '4px 8px 6px' }}>
           最近会话
         </div>
-        {visible.length === 0 ? (
+        {searchText.trim() ? (
+          /* 搜索模式：标题匹配平铺 + 消息内容命中 */
+          <>
+            {visible.length === 0 && (
+              <div style={{
+                textAlign: 'center',
+                padding: '24px 16px',
+                color: 'var(--text-quaternary)',
+                fontSize: 12,
+              }}>
+                没有找到匹配的会话
+              </div>
+            )}
+            {visible.map(renderConvItem)}
+            {filtered.length > SHOW_MORE_COUNT && !showAll && (
+              <Button
+                type="link"
+                size="small"
+                block
+                onClick={() => setShowAll(true)}
+                style={{ color: '#6b7280', justifyContent: 'center', marginTop: 4 }}
+              >
+                显示更多
+              </Button>
+            )}
+          </>
+        ) : grouped.length === 0 ? (
           <div style={{
             textAlign: 'center',
             padding: '24px 16px',
             color: 'var(--text-quaternary)',
             fontSize: 12,
           }}>
-            {searchText ? '没有找到匹配的会话' : '还没有会话，点击上方 ＋ 开始'}
+            还没有会话，点击上方 ＋ 开始
           </div>
         ) : (
-          visible.map((conv: Conversation) => (
-            <div
-              key={conv.id}
-              style={{
-                padding: '8px 10px',
-                borderRadius: 8,
-                cursor: 'pointer',
-                background: hoveredId === conv.id ? 'var(--g-hover)' : 'transparent',
-                transition: 'background 0.12s',
-                position: 'relative',
-              }}
-              onMouseEnter={() => setHoveredId(conv.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              onClick={() => openChat(conv)}
-            >
-              {editingId === conv.id ? (
-                <Input
-                  size="small"
-                  defaultValue={conv.title}
-                  autoFocus
-                  style={{ background: 'var(--g-panel-light)', border: '1px solid var(--g-stroke)', color: 'var(--text-primary)', fontSize: 12 }}
-                  onChange={(e) => setEditingTitle(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleRename(conv.id);
-                    if (e.key === 'Escape') setEditingId(null);
-                  }}
-                />
-              ) : (
-                <>
-                  <div style={{
-                    fontSize: 13,
-                    color: 'var(--text-primary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    paddingRight: 36,
-                  }}>
-                    {conv.isPinned && <PushpinOutlined style={{ fontSize: 11, color: 'var(--primary, #4f7cff)', marginRight: 4, transform: 'rotate(-45deg)' }} />}
-                    {conv.title || '未命名'}
-                  </div>
-                  <div style={{
-                    fontSize: 11,
-                    color: 'var(--text-quaternary)',
-                    marginTop: 2,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 4,
-                  }}>
-                    <ClockCircleOutlined style={{ fontSize: 10 }} />
-                    {new Date((conv.updatedAt || conv.createdAt) * 1000).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}
-                    {typeof conv.messageCount === 'number' && conv.messageCount > 0 && ` · ${conv.messageCount} 条`}
-                  </div>
-                </>
-              )}
-
-              {hoveredId === conv.id && editingId !== conv.id && (
-                <div style={{ position: 'absolute', right: 6, top: 8 }} onClick={(e) => e.stopPropagation()}>
-                  <Dropdown menu={convMenu(conv)} trigger={['click']} placement="bottomRight">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<MoreOutlined />}
-                      style={{ color: '#6b7280' }}
-                    />
-                  </Dropdown>
-                </div>
-              )}
+          /* 时间分组模式：置顶 / 今天 / 昨天 / 近 7 天 / 近 30 天 / 更早 */
+          grouped.map((group) => (
+            <div key={group.key}>
+              <div style={{ fontSize: 11, color: 'var(--text-quaternary)', padding: '6px 8px 4px' }}>
+                {group.key}
+              </div>
+              {group.items.map(renderConvItem)}
             </div>
           ))
-        )}
-        {filtered.length > SHOW_MORE_COUNT && !showAll && (
-          <Button
-            type="link"
-            size="small"
-            block
-            onClick={() => setShowAll(true)}
-            style={{ color: '#6b7280', justifyContent: 'center', marginTop: 4 }}
-          >
-            显示更多
-          </Button>
         )}
 
         {/* 消息内容搜索结果（关键词 ≥2 字时出现） */}

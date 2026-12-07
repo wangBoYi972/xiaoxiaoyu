@@ -13,6 +13,7 @@ import { useWorkspaceStore } from '../../stores/workspace-store';
 import { useModelStore } from '../../stores/model-store';
 import { useRagStore } from '../../stores/rag-store';
 import { useSettingsStore } from '../../stores/settings-store';
+import { useChatStore } from '../../stores/chat-store';
 
 const { Text } = Typography;
 
@@ -40,6 +41,11 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
   } = useModelStore();
   const rag = useRagStore();
   const openSettingsTab = useSettingsStore((s) => s.openSettingsTab);
+
+  // 会话 token 用量：累计所有助手消息的 usage 汇总（用户消息未落 token）
+  const tokenTotal = useChatStore((s) =>
+    s.messages.reduce((sum, m) => sum + (m.tokenCount || 0), 0)
+  );
 
   // 工作区变化时初始化 RAG 状态（store 内部保证只绑定一次进度监听）
   useEffect(() => {
@@ -104,6 +110,15 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
             <ExportOutlined />
             <span className="chat-chip-text">导出</span>
           </button>
+        </Tooltip>
+      )}
+
+      {/* 会话 token 用量：有消耗才显示 */}
+      {tokenTotal > 0 && (
+        <Tooltip title={`本会话累计消耗约 ${tokenTotal.toLocaleString()} tokens（按助手消息 usage 统计）`}>
+          <span className="g-chip" title="">
+            <span className="chat-chip-text">≈{tokenTotal >= 10000 ? `${(tokenTotal / 1000).toFixed(1)}k` : tokenTotal} tokens</span>
+          </span>
         </Tooltip>
       )}
 

@@ -17,6 +17,9 @@ export interface IpcResult<T = unknown> {
 }
 
 export interface ElectronAPI {
+  /** 拖拽文件取绝对路径（Electron ≥32 移除了 File.path，必须走 webUtils） */
+  filePathForFile: (file: File) => string;
+
   sendChatMessage: (data: {
     providerId: string;
     modelId: string;
@@ -121,6 +124,8 @@ export interface ElectronAPI {
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   pinConversation: (id: string, pinned: boolean) => Promise<void>;
+  autoConversationTitle: (data: { conversationId: string; providerId: string; modelId: string; userText: string; assistantText?: string }) =>
+    Promise<string | null>;
 
   listMessages: (conversationId: string) => Promise<Message[]>;
   deleteMessage: (id: string) => Promise<{ success: boolean }>;

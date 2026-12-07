@@ -154,7 +154,7 @@ export function HooksSettings() {
       event: 'PostToolUse',
       tool: 'edit_file',
       command: '',
-      enabled: true,
+      enabled: false, // 默认不启用，填好命令后再手动打开，避免空命令钩子反复报错
     };
     void persist([...hooks, hook]);
   };
