@@ -1,0 +1,6 @@
+# GitHub Pages 用 Jekyll 发布 /docs 时，不要把已有 Markdown 渲染成站点页面。
+# ARCHITECTURE.md 与本目录 README.md 仍留在仓库里，此文件不改它们的内容。
+title: 小小榆
+exclude:
+  - ARCHITECTURE.md
+  - README.md
