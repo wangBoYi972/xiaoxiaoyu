@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小小榆">
+  <style>
+    .bg { fill: #eef3ff; }
+    .fish { fill: #16181f; }
+    .eye { fill: #f7f8fb; }
+    .pupil { fill: #16181f; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #12141c; }
+      .fish { fill: #f4f6fb; }
+      .eye { fill: #12141c; }
+      .pupil { fill: #f4f6fb; }
+    }
+  </style>
+  <rect class="bg" width="64" height="64" rx="16"/>
+  <path class="fish" d="M18 33c0-8 8-14 18-14 8 0 14 5 16 10-2 1-4 3-4 5s2 4 4 5c-2 5-8 10-16 10-10 0-18-6-18-16z"/>
+  <path class="fish" d="M16 26c-6 3-8 7-8 8 0 1 2 5 8 8 2-3 2-13 0-16z"/>
+  <ellipse class="fish" cx="34" cy="20" rx="3.2" ry="4.2"/>
+  <circle class="eye" cx="42" cy="31" r="3.1"/>
+  <circle class="pupil" cx="43.1" cy="31" r="1.4"/>
+  <circle class="eye" cx="36" cy="34.5" r="2.4"/>
+  <circle class="pupil" cx="36.8" cy="34.5" r="1.1"/>
+</svg>
