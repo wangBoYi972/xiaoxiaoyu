@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { CheckOutlined, CopyOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons';
+import { CheckOutlined, CopyOutlined, EditOutlined, AlignLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import ThinkingBlock from './ThinkingBlock';
 import ToolCallBlock, { type ToolCallInfo } from './ToolCallBlock';
 import ToolGroupBlock from './ToolGroupBlock';
 import PermissionCard, { type PermissionRequest } from './PermissionCard';
+import { useChatStore } from '../../stores/chat-store';
 
 /**
  * 消息气泡 — 玻璃质感
@@ -32,8 +33,14 @@ export interface ChatMessageView {
   /** 请求失败（与 errorMessage 一起，渲染成错误占位而不是空气泡） */
   isError?: boolean;
   errorMessage?: string;
+  /** 该消息消耗的 token（助手消息落库时写 usage 汇总） */
+  tokenCount?: number;
   createdAt?: number;
   streaming?: boolean;
+  /** 是否是消息流最后一条（耗时/速率只显示在它上面） */
+  isLast?: boolean;
+  /** 会话内搜索当前命中（高亮整条消息） */
+  isSearchHit?: boolean;
 }
 
 interface Props {
@@ -99,6 +106,28 @@ function renderToolRun(calls: ToolCallInfo[]): React.ReactNode[] {
 const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit, onPermissionRespond }) => {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === 'user';
+  // 超长回复折叠：正文超过 LONG_LIMIT 字默认收起（流式中不折叠，完成后才生效）
+  const LONG_LIMIT = 12000;
+  const [longCollapsed, setLongCollapsed] = useState(
+    () => !isUser && !message.streaming && (message.content?.length || 0) > LONG_LIMIT
+  );
+  // 流式结束瞬间内容超限但之前没折叠（如刚完成的回复）→ 保持展开不打断阅读
+  // 本轮流式耗时/速率：只挂在最后一条助手消息上，结束后结算（runMs 有值才显示）
+  const lastRunMs = useChatStore((s) => s.lastRunMs);
+  const runMs = (!isUser && message.isLast && !message.streaming && lastRunMs) ? lastRunMs : null;
+  // 速率：本条助手消息的 tokenCount / 耗时
+  const tps = runMs && message.tokenCount
+    ? (message.tokenCount / (runMs / 1000)).toFixed(1)
+    : null;
+
+  /** 引用回复：把消息折叠成 Markdown 引用块追加进输入框 */
+  const handleQuote = () => {
+    const lines = (message.content || '').split('\n');
+    const body = lines.length > 6
+      ? [...lines.slice(0, 6).map((l) => `> ${l}`), '> …'].join('\n')
+      : lines.map((l) => `> ${l}`).join('\n');
+    window.dispatchEvent(new CustomEvent('chat:prefill', { detail: { text: `${body}\n\n` } }));
+  };
 
   const handleCopy = async () => {
     const t = message.content || '';
@@ -142,7 +171,14 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
       segs.forEach((s, i) => {
         if (s.kind === 'thinking') {
           flushTools(i);
-          out.push(<ThinkingBlock key={i} content={s.text || ''} />);
+          // 该思考片段是最后一个片段且仍在流式 → 还在思考中（计时/展开/脉冲）
+          out.push(
+            <ThinkingBlock
+              key={i}
+              content={s.text || ''}
+              active={!!message.streaming && i === segs.length - 1}
+            />
+          );
           return;
         }
         if (s.kind === 'tool') {
@@ -170,7 +206,9 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
     const calls = Object.values(message.toolCalls ?? {});
     return (
       <>
-        {message.thinking && <ThinkingBlock content={message.thinking} />}
+        {message.thinking && (
+          <ThinkingBlock content={message.thinking} active={!!message.streaming && !message.content} />
+        )}
         {calls.length > 0 && renderToolRun(calls)}
         {!!message.content && (
           <div className="markdown-content">
@@ -209,7 +247,10 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
   };
 
   return (
-    <div className={`msg-row ${isUser ? 'user' : 'assistant'}`}>
+    <div
+      id={`msg-${message.id}`}
+      className={`msg-row ${isUser ? 'user' : 'assistant'} ${message.isSearchHit ? 'is-search-hit' : ''}`}
+    >
       {/* 头像 */}
       <div className={`msg-avatar ${isUser ? 'user' : 'agent'}`}>
         {isUser ? '我' : <span className="dot" />}
@@ -220,14 +261,20 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
         <div className="msg-meta">
           <span>{isUser ? '我' : 'Agent'}</span>
           {!!message.createdAt && <span>{fmtTime(message.createdAt)}</span>}
+          {runMs && <span title="本轮流式总耗时">· {(runMs / 1000).toFixed(1)}s</span>}
+          {tps && <span title={`本条回复约 ${message.tokenCount} tokens`}>· {tps} tok/s</span>}
         </div>
 
         {!isUser ? (
-          <div className={`msg-bubble agent ${isEmptyAssistant ? 'is-empty' : ''}`}>
+          <div className={`msg-bubble agent ${isEmptyAssistant ? 'is-empty' : ''} ${longCollapsed ? 'is-long-collapsed' : ''}`}>
             {isEmptyAssistant ? renderEmptyHint() : renderBody()}
           </div>
         ) : (
-          <div className="msg-bubble user">
+          <div
+            className="msg-bubble user"
+            onDoubleClick={() => { if (onEdit && !message.streaming) onEdit(message.content); }}
+            title={onEdit && !message.streaming ? '双击编辑并重发' : undefined}
+          >
             {!!message.images?.length && (
               <div className="msg-img-grid" style={message.content ? { marginBottom: 8 } : undefined}>
                 {message.images.map((img, i) => (
@@ -259,11 +306,25 @@ const MessageBubble: React.FC<Props> = ({ message, onCopy, onRegenerate, onEdit,
           <PermissionCard request={message.permission} onRespond={onPermissionRespond} />
         )}
 
+        {/* 超长回复展开/收起 */}
+        {!isUser && (message.content?.length || 0) > LONG_LIMIT && !message.streaming && (
+          <button className="msg-long-toggle" onClick={() => setLongCollapsed((v) => !v)}>
+            {longCollapsed
+              ? `展开长回复（共 ${(message.content.length / 1000).toFixed(1)}k 字）`
+              : '收起长回复'}
+          </button>
+        )}
+
         {/* 操作条 */}
         <div className="msg-actions">
           <button className="msg-act" onClick={handleCopy} title="复制">
             {copied ? <CheckOutlined /> : <CopyOutlined />} {copied ? '已复制' : '复制'}
           </button>
+          {!message.streaming && !!message.content && (
+            <button className="msg-act" onClick={handleQuote} title="引用这条消息回复">
+              <AlignLeftOutlined /> 引用
+            </button>
+          )}
           {isUser && onEdit && !message.streaming && (
             <button className="msg-act" onClick={() => onEdit(message.content)} title="编辑并重发（之后的消息会被撤回）">
               <EditOutlined /> 编辑

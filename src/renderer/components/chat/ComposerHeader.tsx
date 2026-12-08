@@ -17,6 +17,33 @@ import { useChatStore } from '../../stores/chat-store';
 
 const { Text } = Typography;
 
+/** 上下文用量 chip：累计 token / 当前模型上下文窗口，超 80% 变警示色 */
+const ContextUsageChip: React.FC<{ tokenTotal: number }> = ({ tokenTotal }) => {
+  const activeModelId = useModelStore((s) => s.activeModelId);
+  const activeModel = useModelStore((s) => s.availableModels.find((m) => m.id === s.activeModelId))
+    ?? useModelStore.getState().availableModels.find((m) => m.id === activeModelId);
+  const ctxMax = activeModel?.maxTokens || 0;
+  const pct = ctxMax ? Math.min(100, (tokenTotal / ctxMax) * 100) : 0;
+  const fmt = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  const hot = pct >= 80;
+
+  return (
+    <Tooltip
+      title={
+        ctxMax
+          ? `本会话约 ${tokenTotal.toLocaleString()} tokens，占模型上下文（${fmt(ctxMax)}）的 ${pct.toFixed(0)}%`
+          : `本会话累计消耗约 ${tokenTotal.toLocaleString()} tokens（按助手消息 usage 统计）`
+      }
+    >
+      <span className="g-chip" style={hot ? { color: 'var(--warn)', borderColor: 'var(--warn)' } : undefined}>
+        <span className="chat-chip-text">
+          {ctxMax ? `${fmt(tokenTotal)}/${fmt(ctxMax)} · ${pct.toFixed(0)}%` : `≈${fmt(tokenTotal)} tokens`}
+        </span>
+      </span>
+    </Tooltip>
+  );
+};
+
 interface ComposerHeaderProps {
   /** 在 HomeView 里首条消息创建后需要回调（可选） */
   onOpenProject?: () => void;
@@ -113,13 +140,9 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
         </Tooltip>
       )}
 
-      {/* 会话 token 用量：有消耗才显示 */}
+      {/* 会话 token 用量 + 上下文占比：有消耗才显示 */}
       {tokenTotal > 0 && (
-        <Tooltip title={`本会话累计消耗约 ${tokenTotal.toLocaleString()} tokens（按助手消息 usage 统计）`}>
-          <span className="g-chip" title="">
-            <span className="chat-chip-text">≈{tokenTotal >= 10000 ? `${(tokenTotal / 1000).toFixed(1)}k` : tokenTotal} tokens</span>
-          </span>
-        </Tooltip>
+        <ContextUsageChip tokenTotal={tokenTotal} />
       )}
 
       {/* 代码库语义索引：点开即跳到设置 → 知识库 */}

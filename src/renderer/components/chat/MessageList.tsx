@@ -6,6 +6,8 @@ import type { ChatMessage } from '../../stores/chat-store';
 interface MessageListProps {
   messages: ChatMessage[];
   isStreaming: boolean;
+  /** 会话内搜索当前命中的消息 id（高亮显示） */
+  activeMsgId?: string;
   onCopy?: (text: string) => void;
   onRegenerate?: (msg: ChatMessage) => void;
   /** 编辑用户消息并重发（上层负责截断消息与回填输入框） */
@@ -44,6 +46,7 @@ const dayLabel = (ts: number): string => {
 export function MessageList({
   messages,
   isStreaming,
+  activeMsgId,
   onCopy,
   onRegenerate,
   onEditUser,
@@ -80,7 +83,10 @@ export function MessageList({
       isError: msg.isError,
       errorMessage: msg.errorMessage,
       createdAt: msg.createdAt,
+      tokenCount: msg.tokenCount,
       streaming: (msg.isStreaming ?? false) || (isStreaming && isLast),
+      isLast,
+      isSearchHit: activeMsgId === msg.id,
     };
 
     return (

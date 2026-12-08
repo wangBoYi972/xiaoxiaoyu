@@ -644,6 +644,34 @@
   padding: 8px 14px;
   border-style: dashed;
 }
+
+/* ---------- WorkBuddy 扁平风格（外观设置「消息气泡样式」= 扁平） ----------
+   助手消息去掉卡片边框，文字直接铺在页面上；
+   用户消息保留浅灰软边气泡（无彩色渐变、无模糊玻璃）。 */
+.bubble-flat .msg-bubble.agent {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 2px 0;
+}
+.bubble-flat .msg-bubble.agent.is-empty {
+  border: none;
+}
+.bubble-flat .msg-bubble.user {
+  background: var(--g-panel-light);
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 权限卡片 / 工具卡片在扁平模式下保留边框（它们本来就需要边界感） */
+.bubble-flat .perm-card,
+.bubble-flat .tool-call-block {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .msg-empty-hint {
   display: flex;
   align-items: center;
@@ -1416,6 +1444,110 @@
 }
 .markdown-content a { color: var(--accent); }
 .markdown-content hr { border: none; border-top: 1px solid var(--g-stroke); margin: 16px 0; }
+/* 标题层级：WorkBuddy 式排版，正文之上要有明显的结构感 */
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4 {
+  color: var(--text-primary);
+  font-weight: 600;
+  line-height: 1.5;
+  margin: 18px 0 8px;
+}
+.markdown-content h1 { font-size: 1.45em; }
+.markdown-content h2 { font-size: 1.28em; }
+.markdown-content h3 { font-size: 1.14em; }
+.markdown-content h4 { font-size: 1.02em; }
+.markdown-content h1:first-child,
+.markdown-content h2:first-child,
+.markdown-content h3:first-child { margin-top: 4px; }
+/* 列表与段落间距：条目之间留呼吸感，嵌套列表缩进清晰 */
+.markdown-content ul,
+.markdown-content ol { margin: 8px 0; padding-left: 24px; }
+.markdown-content li { margin: 5px 0; line-height: 1.75; }
+.markdown-content li > ul,
+.markdown-content li > ol { margin: 4px 0; }
+.markdown-content li::marker { color: var(--text-tertiary); }
+.markdown-content strong { font-weight: 600; color: var(--text-primary); }
+.markdown-content p + p { margin-top: 10px !important; }
+/* GFM 任务列表：checkbox 用主题色，条目不加项目符号 */
+.markdown-content li.task-list-item { list-style: none; margin-left: -18px; }
+.markdown-content input[type='checkbox'] {
+  accent-color: var(--accent);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+/* Mermaid 图表块 */
+.mermaid-block {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--g-stroke);
+  background: var(--g-panel-light);
+  overflow-x: auto;
+  text-align: center;
+}
+.mermaid-block .mermaid-svg svg { max-width: 100%; height: auto; }
+.mermaid-block .mermaid-loading {
+  font-size: 12px;
+  color: var(--text-quaternary);
+  padding: 12px 0;
+}
+.mermaid-block.is-error .mermaid-error {
+  font-size: 12px;
+  color: var(--warn);
+  margin-bottom: 8px;
+}
+.mermaid-block.is-error pre {
+  text-align: left;
+  font-size: 12px;
+  background: var(--code-surface);
+  color: var(--code-fg);
+  border-radius: 8px;
+  padding: 10px;
+  overflow-x: auto;
+}
+/* KaTeX 公式：块级公式横向可滚动，行内公式跟随换行 */
+.markdown-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+.markdown-content .katex { font-size: 1.06em; }
+/* 长代码块折叠收尾按钮 */
+.code-block-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 0;
+  border: none;
+  border-top: 1px solid var(--g-stroke);
+  background: var(--g-panel-light);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.code-block-expand:hover { color: var(--text-primary); background: var(--g-hover); }
+
+/* 超长回复折叠 */
+.msg-bubble.is-long-collapsed {
+  max-height: 520px;
+  overflow: hidden;
+}
+.msg-long-toggle {
+  margin-top: 4px;
+  padding: 5px 10px;
+  border: 1px dashed var(--g-stroke);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+.msg-long-toggle:hover { color: var(--text-primary); border-color: var(--accent); }
 
 .chat-root {
   flex: 1;
@@ -1424,6 +1556,60 @@
   height: 100%;
   overflow: hidden;
   background: transparent;
+  position: relative;
+}
+
+/* 会话内搜索条（Ctrl+F 浮出） */
+.chat-search-bar {
+  position: absolute;
+  top: 10px;
+  right: 24px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--g-panel);
+  border: 1px solid var(--g-stroke);
+  box-shadow: var(--g-shadow-lg);
+  backdrop-filter: blur(calc(var(--g-blur) * 0.8));
+  -webkit-backdrop-filter: blur(calc(var(--g-blur) * 0.8));
+}
+.chat-search-icon { color: var(--text-quaternary); font-size: 13px; }
+.chat-search-input {
+  width: 200px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.chat-search-input::placeholder { color: var(--text-quaternary); }
+.chat-search-count {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.chat-search-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 3px 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+}
+.chat-search-btn:hover:not(:disabled) { background: var(--g-hover); color: var(--text-primary); }
+.chat-search-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* 搜索命中的消息：整条高亮 */
+.msg-row.is-search-hit .msg-bubble {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--r-lg);
 }
 
 .chat-scroll {

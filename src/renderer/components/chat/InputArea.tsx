@@ -548,6 +548,12 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
           return;
         } else if (chunk.type === 'done') {
           isDone = true;
+          // 窗口在后台时弹系统通知（WorkBuddy 式：切走了也知道回复完成）
+          if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+            try {
+              new Notification('小小榆', { body: '回复已完成', tag: 'agent-done' });
+            } catch { /* 通知失败不影响主流程 */ }
+          }
           if (chunk.doneReason === 'error') {
             setCanResume(true);
             if (reuse) restoreRegenerate(assistantMsgId);
@@ -881,6 +887,13 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     };
     window.addEventListener('chat:prefill', onPrefill);
     return () => window.removeEventListener('chat:prefill', onPrefill);
+  }, []);
+
+  // 系统通知授权：启动时静默申请一次（后台完成回复时用）
+  useEffect(() => {
+    if ('Notification' in window && Notification.permission === 'default') {
+      void Notification.requestPermission();
+    }
   }, []);
 
   const pickMention = useCallback((hit: { kind: 'file' | 'symbol'; path: string; label: string }) => {

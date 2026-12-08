@@ -10,6 +10,8 @@ interface SettingsStore {
   startScreen: 'ide' | 'agent';
   sendWithEnter: boolean;
   streamEnabled: boolean;
+  /** 消息气泡风格：flat = WorkBuddy 式扁平（助手消息无边框），glass = 玻璃卡片 */
+  bubbleStyle: 'flat' | 'glass';
   bgImage: string;          // base64 data URL 或空
   bgOpacity: number;        // 背景透明度 (0.1 ~ 1.0)
   settingsOpen: boolean;
@@ -25,6 +27,7 @@ interface SettingsStore {
   setStartScreen: (screen: 'ide' | 'agent') => void;
   setSendWithEnter: (val: boolean) => void;
   setStreamEnabled: (val: boolean) => void;
+  setBubbleStyle: (style: 'flat' | 'glass') => void;
   setBgImage: (base64: string) => void;
   setBgOpacity: (opacity: number) => void;
   toggleSettings: () => void;
@@ -41,6 +44,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   startScreen: 'ide',
   sendWithEnter: true,
   streamEnabled: true,
+  bubbleStyle: 'flat',
   bgImage: '',
   bgOpacity: 0.35,
   settingsOpen: false,
@@ -58,6 +62,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         startScreen: settings.startScreen === 'agent' ? 'agent' : 'ide',
         sendWithEnter: settings.sendWithEnter !== 'false',
         streamEnabled: settings.streamEnabled !== 'false',
+        bubbleStyle: settings.bubbleStyle === 'glass' ? 'glass' : 'flat',
         bgImage: settings.bgImage || '',
         bgOpacity: parseFloat(settings.bgOpacity || '0.35'),
         loaded: true,
@@ -74,6 +79,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   setStartScreen: (startScreen) => { set({ startScreen }); get().saveSetting('startScreen', startScreen); },
   setSendWithEnter: (sendWithEnter) => { set({ sendWithEnter }); get().saveSetting('sendWithEnter', String(sendWithEnter)); },
   setStreamEnabled: (streamEnabled) => { set({ streamEnabled }); get().saveSetting('streamEnabled', String(streamEnabled)); },
+  setBubbleStyle: (bubbleStyle) => { set({ bubbleStyle }); get().saveSetting('bubbleStyle', bubbleStyle); },
 
   setBgImage: (base64) => {
     set({ bgImage: base64 });

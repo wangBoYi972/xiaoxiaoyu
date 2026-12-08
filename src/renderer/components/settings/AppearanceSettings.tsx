@@ -7,6 +7,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import type { WallpaperConfig } from '../layout/Wallpaper';
+import { useSettingsStore } from '../../stores/settings-store';
 
 /**
  * 外观设置面板 — 壁纸自定义 + 主题
@@ -35,6 +36,8 @@ interface Props {
 const AppearanceSettings: React.FC<Props> = ({ config, onChange }) => {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const bubbleStyle = useSettingsStore((s) => s.bubbleStyle);
+  const setBubbleStyle = useSettingsStore((s) => s.setBubbleStyle);
 
   const patch = (p: Partial<WallpaperConfig>) => onChange({ ...config, ...p });
 
@@ -173,6 +176,43 @@ const AppearanceSettings: React.FC<Props> = ({ config, onChange }) => {
           </div>
         </>
       )}
+
+      <div className="g-divider" />
+
+      <div className="g-divider" />
+
+      <div className="g-label">消息气泡样式</div>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+        {([
+          { id: 'flat', label: '扁平（推荐）', desc: '助手回复无边框直接铺开，用户消息浅色软边气泡，WorkBuddy 风格' },
+          { id: 'glass', label: '玻璃卡片', desc: '所有消息带毛玻璃边框卡片，立体感更强' },
+        ] as const).map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            title={opt.desc}
+            onClick={() => setBubbleStyle(opt.id)}
+            style={{
+              flex: 1,
+              padding: '9px 12px',
+              borderRadius: 'var(--r-md)',
+              border: `1px solid ${bubbleStyle === opt.id ? 'var(--accent)' : 'var(--g-stroke)'}`,
+              background: bubbleStyle === opt.id ? 'var(--accent-soft)' : 'transparent',
+              color: 'var(--text-primary)',
+              fontSize: 12.5,
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      <div style={{ fontSize: 11.5, color: 'var(--text-quaternary)', marginBottom: 14, lineHeight: 1.6 }}>
+        {bubbleStyle === 'flat'
+          ? '助手回复无边界直接铺开，用户消息保留浅色软边气泡'
+          : '所有消息显示为毛玻璃边框卡片'}
+      </div>
 
       <div className="g-divider" />
 

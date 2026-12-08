@@ -42,9 +42,15 @@ interface ChatStore {
   streamingContent: string;
   streamingThinking: string;
   conversationId: string | null;
+  /** 本轮流式开始时间 ms（setStreaming(true) 时记录） */
+  runStartedAt: number | null;
+  /** 上一轮流式总耗时 ms（setStreaming(false) 时结算） */
+  lastRunMs: number | null;
 
   setConversationId: (id: string | null) => void;
   addMessage: (msg: ChatMessage) => void;
+  /** 移除一条内存中的消息（不入库；用于清掉权限确认的占位消息） */
+  removeMessage: (id: string) => void;
   updateLastMessage: (content: string) => void;
   appendToLastMessage: (chunk: string) => void;
   appendThinking: (chunk: string) => void;
@@ -74,6 +80,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   streamingContent: '',
   streamingThinking: '',
   conversationId: null,
+  runStartedAt: null,
+  lastRunMs: null,
   regenerateTick: 0,
   regenerateBackup: null,
 
@@ -82,6 +90,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   addMessage: (msg) =>
     set((state) => ({
       messages: [...state.messages, msg],
+    })),
+
+  removeMessage: (id) =>
+    set((state) => ({
+      messages: state.messages.filter((m) => m.id !== id),
     })),
 
   updateLastMessage: (content) =>
@@ -114,7 +127,16 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     })),
 
   setStreaming: (streaming) =>
-    set((state) => ({ isStreaming: streaming, streamingContent: streaming ? state.streamingContent : '', streamingThinking: streaming ? state.streamingThinking : '' })),
+    set((state) => ({
+      isStreaming: streaming,
+      streamingContent: streaming ? state.streamingContent : '',
+      streamingThinking: streaming ? state.streamingThinking : '',
+      // 记录本轮流式开始时间；结束时结算总耗时（供消息 meta 显示耗时/速率）
+      runStartedAt: streaming ? Date.now() : state.runStartedAt,
+      lastRunMs: streaming
+        ? state.lastRunMs
+        : (state.runStartedAt ? Date.now() - state.runStartedAt : state.lastRunMs),
+    })),
 
   clearMessages: () =>
     set({ messages: [], isStreaming: false, streamingContent: '', streamingThinking: '', conversationId: null }),

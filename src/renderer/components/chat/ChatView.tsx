@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { message } from 'antd';
-import { ArrowDownOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, SearchOutlined } from '@ant-design/icons';
 import api from '../../../api';
 import { useChatStore, type ChatMessage } from '../../stores/chat-store';
 import { useConversationStore } from '../../stores/conversation-store';
 import { useWorkspaceStore } from '../../stores/workspace-store';
 import { useAgentStateStore } from '../../stores/agent-state-store';
+import { useSettingsStore } from '../../stores/settings-store';
 import { respondPermission } from '../../agent-bridge';
 import { MessageList } from './MessageList';
 import { InputArea } from './InputArea';
@@ -41,6 +42,8 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
   const projectName = useWorkspaceStore(s => s.workspace?.name || '');
   // 编排面板（计划/任务/子代理）挂在消息流末尾：它长高时也要触发跟随滚动
   const orchSize = useAgentStateStore(s => (s.plan ? 1 : 0) + s.todos.length + s.subagents.length);
+  // 消息气泡风格（WorkBuddy 扁平 / 玻璃卡片），外观设置里可切换
+  const bubbleStyle = useSettingsStore(s => s.bubbleStyle);
 
   // 会话切换：
   //  · 同一条会话且消息已在内存（从文件标签切回来）→ 不动，避免打断流式/重复加载
@@ -58,6 +61,11 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
     if (!conversationId) {
       clearMessages();
       return;
+    }
+    // 记录「上次对话」：启动时恢复（WorkBuddy 式继续上次对话），按项目隔离
+    const wsPath = useWorkspaceStore.getState().workspace?.path;
+    if (wsPath) {
+      try { localStorage.setItem('codex_last_conversation', JSON.stringify({ path: wsPath, convId: conversationId })); } catch {}
     }
     let cancelled = false;
     api.listMessages(conversationId)
@@ -87,6 +95,63 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
   const atBottomRef = useRef(true);
   const forceScrollRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+
+  /* ---------- 会话内搜索（Ctrl+F）----------
+     在消息内容里匹配关键词，命中消息高亮，上下按钮逐条跳转。 */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState('');
+  const [hitIdx, setHitIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const searchLower = searchText.trim().toLowerCase();
+  const searchHits = React.useMemo(() => {
+    if (!searchLower) return [];
+    return messages
+      .filter((m) => (m.content || '').toLowerCase().includes(searchLower))
+      .map((m) => m.id);
+  }, [messages, searchLower]);
+
+  const jumpToHit = useCallback((idx: number) => {
+    if (!searchHits.length) return;
+    const wrapped = ((idx % searchHits.length) + searchHits.length) % searchHits.length;
+    setHitIdx(wrapped);
+    const el = document.getElementById(`msg-${searchHits[wrapped]}`);
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [searchHits]);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    setHitIdx(0);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchText('');
+  }, []);
+
+  // Ctrl+F 打开（拦截浏览器默认查找，Electron 下同样适用）；Esc 关闭
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openSearch();
+      } else if (e.key === 'Escape' && searchOpen) {
+        closeSearch();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openSearch, closeSearch, searchOpen]);
+
+  // 关键词变化时重置命中位置并跳到第一条
+  useEffect(() => {
+    if (searchLower && searchHits.length) {
+      const el = document.getElementById(`msg-${searchHits[0]}`);
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    setHitIdx(0);
+  }, [searchLower]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleChatScroll = useCallback(() => {
     const el = messageListRef.current;
@@ -147,7 +212,7 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
   };
 
   return (
-    <div className={`chat-root ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
+    <div className={`chat-root bubble-${bubbleStyle} ${layout === 'agent' && !messages.length ? 'is-agent-empty' : ''}`}>
       <div ref={messageListRef} className="chat-scroll g-scroll" onScroll={handleChatScroll}>
         {/* 空会话居中欢迎 */}
         {!messages.length && layout !== 'agent' && (
@@ -178,6 +243,7 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
         <MessageList
           messages={messages}
           isStreaming={isStreaming}
+          activeMsgId={searchLower ? searchHits[hitIdx] : undefined}
           onPermissionRespond={respondPermission}
           onEditUser={(msg, index) => void handleEditUser(msg, index)}
           onRegenerate={async () => {
@@ -195,6 +261,49 @@ export default function ChatView({ conversationId, layout = 'default' }: ChatVie
         {/* 编排面板放在消息流末尾：跟着聊天滚动，而不是钉在顶部 */}
         <AgentOrchestrationPanel />
       </div>
+
+      {/* 会话内搜索条：Ctrl+F 浮出，Esc 关闭 */}
+      {searchOpen && (
+        <div className="chat-search-bar">
+          <SearchOutlined className="chat-search-icon" />
+          <input
+            ref={searchInputRef}
+            className="chat-search-input"
+            placeholder="在会话中查找…"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') jumpToHit(e.shiftKey ? hitIdx - 1 : hitIdx + 1);
+            }}
+          />
+          {searchText && (
+            <span className="chat-search-count">
+              {searchHits.length ? `${hitIdx + 1}/${searchHits.length}` : '无结果'}
+            </span>
+          )}
+          <button
+            type="button"
+            className="chat-search-btn"
+            disabled={!searchHits.length}
+            onClick={() => jumpToHit(hitIdx - 1)}
+            title="上一个（Shift+Enter）"
+          >
+            <ArrowUpOutlined />
+          </button>
+          <button
+            type="button"
+            className="chat-search-btn"
+            disabled={!searchHits.length}
+            onClick={() => jumpToHit(hitIdx + 1)}
+            title="下一个（Enter）"
+          >
+            <ArrowDownOutlined />
+          </button>
+          <button type="button" className="chat-search-btn" onClick={closeSearch} title="关闭（Esc）">
+            <CloseOutlined />
+          </button>
+        </div>
+      )}
 
       {/* 底部输入区 */}
       <div className="chat-composer-wrap">

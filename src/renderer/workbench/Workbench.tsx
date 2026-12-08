@@ -19,6 +19,8 @@ import { useWorkspaceStore, tabId } from '../stores/workspace-store';
 import { useSettingsStore } from '../stores/settings-store';
 import { useAuthStore } from '../stores/auth-store';
 import { useModelStore } from '../stores/model-store';
+import { useConversationStore } from '../stores/conversation-store';
+import api from '../../api';
 import FileTree from '../components/workspace/FileTree';
 import ConversationList from '../components/workspace/ConversationList';
 import { SettingsDrawer } from '../components/settings/SettingsDrawer';
@@ -118,6 +120,27 @@ export function Workbench() {
           name: saved.split(/[\\/]/).pop() || saved,
           fileTree: res.fileTree || [],
         });
+        // WorkBuddy 式「继续上次对话」：启动后恢复该项目最近打开的会话标签
+        try {
+          const last = JSON.parse(localStorage.getItem('codex_last_conversation') || 'null') as
+            { path?: string; convId?: string } | null;
+          if (last?.path === saved && last?.convId) {
+            void (async () => {
+              const convId = last.convId;
+              if (!convId) return;
+              const convs = await api.listConversations();
+              if (!convs.some((c) => c.id === convId)) return;
+              const w = useWorkspaceStore.getState();
+              w.addTab({ id: tabId(), type: 'chat', title: '对话', conversationId: convId });
+              useConversationStore.getState().setActive(convId);
+              // 收掉 setWorkspace 附赠的空「对话」标签
+              const empty2 = useWorkspaceStore.getState().tabs.find(
+                (t) => t.type === 'chat' && !t.conversationId
+              );
+              if (empty2) useWorkspaceStore.getState().removeTab(empty2.id);
+            })().catch(() => {});
+          }
+        } catch { /* 恢复失败不阻断启动 */ }
       }
     }).catch(() => {});
   }, [setWorkspace, workspace]);

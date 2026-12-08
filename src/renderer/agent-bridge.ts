@@ -165,8 +165,18 @@ async function openDiffTabForPermission(permissionId: string, name: string, args
 /** 主进程发来的副作用操作确认 → 挂到当前助手消息，MessageBubble 会渲染 PermissionCard */
 export function attachPermission(req: { id: string; title: string; detail: string; tool?: string; risk?: 'low' | 'medium' | 'high' }): void {
   if (!req?.id) return;
-  const messageId = currentAssistantId();
-  if (!messageId) return;
+  // 没有正在流式的助手消息（比如上一轮已结束、或刚切了会话）也要让确认卡片
+  // 弹在聊天框里——建一条占位消息承载它，处理后由 respondPermission 清掉。
+  let messageId = currentAssistantId();
+  if (!messageId) {
+    messageId = `perm-${req.id}`;
+    useChatStore.getState().addMessage({
+      id: messageId,
+      role: 'assistant',
+      content: '',
+      createdAt: Math.floor(Date.now() / 1000),
+    });
+  }
 
   if (req.title === '应用文件改动') {
     const entries = [...fileEditArgs.entries()];
@@ -194,7 +204,16 @@ export function respondPermission(id: string, decision: 'allow' | 'deny', always
   window.electronAPI?.respondAgentConfirm?.(id, decision !== 'deny', always);
   const msgs = useChatStore.getState().messages;
   const owner = msgs.find(m => m.permission?.id === id);
-  if (owner) useChatStore.getState().setPermission(owner.id, null);
+  if (owner) {
+    useChatStore.getState().setPermission(owner.id, null);
+    // 占位消息（只为承载确认卡片而建）处理完就移除，不留空气泡
+    const isEmptyPlaceholder = owner.id.startsWith('perm-')
+      && !owner.content?.trim()
+      && !owner.thinking?.trim()
+      && (!owner.segments || owner.segments.length === 0)
+      && (!owner.toolCalls || Object.keys(owner.toolCalls).length === 0);
+    if (isEmptyPlaceholder) useChatStore.getState().removeMessage(owner.id);
+  }
 }
 
 /** 订阅副作用操作确认请求，返回取消订阅函数（在流式发送期间挂载即可） */
