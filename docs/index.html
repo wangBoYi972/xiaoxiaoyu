@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>小小榆 · 本地 AI 桌面协作工具</title>
-  <meta name="description" content="小小榆是面向中文项目开发者的 AI 桌面协作工具，在本地项目中提供可审查的代码修改、命令执行和项目预览。">
+  <meta name="description" content="小小榆是面向中文项目开发者的 AI 桌面协作工具。在本地项目里对话、审阅 diff，确认后再改文件或跑命令。">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/site.css">
   <script>
@@ -30,10 +30,11 @@
       <button class="menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="siteNav">菜单</button>
       <nav class="nav" id="siteNav" aria-label="页内">
         <a href="#features">功能</a>
-        <a href="#surface">界面</a>
-        <a href="#stack">技术栈</a>
+        <a href="#walk">用法</a>
+        <a href="#flow">架构</a>
+        <a href="#history">版本</a>
+        <a href="#faq">问答</a>
         <a href="#start">开始</a>
-        <a href="#status">状态</a>
       </nav>
       <div class="tools">
         <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false">
@@ -54,138 +55,218 @@
       <section class="hero" aria-labelledby="title">
         <div class="hero-grid">
           <div>
-            <p class="kicker"><span class="dot" aria-hidden="true"></span>桌面应用 · v3.4.1</p>
-            <h1 id="title">小小榆</h1>
+            <p class="kicker"><span class="dot" aria-hidden="true"></span>桌面应用 · v3.4.2 · MIT</p>
+            <h1 id="title">改代码之前，<br>先让你看一眼。</h1>
             <p class="en">XiaoXiaoYu</p>
-            <p class="lead">面向中文项目开发者的 AI 桌面协作工具。它在本地项目中提供可审查的代码修改、命令执行和项目预览能力。</p>
+            <p class="lead">小小榆是面向中文项目开发者的 AI 桌面协作工具。项目还在你自己的目录里：对话、审阅 diff、确认后再写入或跑命令，终端和预览就在旁边。</p>
             <div class="actions">
               <a class="btn btn-primary" href="https://github.com/wangBoYi972/xiaoxiaoyu">在 GitHub 查看源码</a>
-              <a class="btn btn-ghost" href="#start">怎么在本地跑起来</a>
+              <a class="btn btn-ghost" href="#start">从源码跑起来</a>
             </div>
             <div class="chips">
-              <span class="chip">Electron 桌面端</span>
+              <span class="chip">Electron 33</span>
+              <span class="chip">React 18</span>
+              <span class="chip">Vite 6</span>
+              <span class="chip">TypeScript</span>
               <span class="chip">默认简体中文</span>
-              <span class="chip">MIT</span>
-              <span class="chip">模型列表不写死</span>
             </div>
           </div>
 
-          <figure class="wb">
+          <figure class="stage">
             <figcaption>
-              <span>工作台分区示意</span>
-              <span>对照 Workbench 的分区，不是运行截图</span>
+              <span>工作台示意</span>
+              <span>HTML 画的界面，不是运行截图</span>
             </figcaption>
-            <div class="frame" aria-hidden="true">
-              <div class="titlebar">
+            <div class="appwin" aria-hidden="true">
+              <div class="aw-title">
                 <span class="traffic"><i></i><i></i><i></i></span>
-                <em>小小榆</em>
+                <strong>小小榆</strong>
+                <em>未选择模型</em>
               </div>
-              <div class="wb-body">
-                <div class="activity">
-                  <span class="on"></span>
-                  <span></span>
-                  <span></span>
-                </div>
-                <div class="side">
+              <div class="aw-body">
+                <aside class="aw-side">
                   <b>资源管理器</b>
-                  <div class="tree"><i></i><i></i><i></i><i></i><i></i></div>
-                </div>
-                <div class="editor">
-                  <div class="tabs"><span class="on">对话</span><span>文件</span><span>diff</span></div>
-                  <div class="lines"><i></i><i></i><i></i><i></i><i></i></div>
-                  <div class="panel-tabs"><b>终端</b><span>预览</span><span>Git</span></div>
+                  <ul>
+                    <li>src</li>
+                    <li class="indent on">auth.ts</li>
+                    <li class="indent">glass.css</li>
+                    <li>package.json</li>
+                  </ul>
+                </aside>
+                <div class="aw-main">
+                  <div class="aw-tabs"><span class="on">对话</span><span>auth.ts</span><span>diff</span></div>
+                  <div class="aw-chat">
+                    <p class="msg user">给未登录的分支补一句注释</p>
+                    <div class="msg agent">
+                      <p>读过 <code>read_file</code> 之后，只改这一行。</p>
+                      <div class="minidiff">
+                        <div class="del">- if (!user) return;</div>
+                        <div class="add">+ if (!user) return; // 未登录直接退出</div>
+                      </div>
+                      <div class="permit">
+                        <span>确认写入 · edit_file</span>
+                        <i>拒绝</i>
+                        <i class="yes">允许</i>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="aw-dock">
+                    <b>终端</b><span>预览</span><span>Git</span>
+                    <code class="caret">npm test</code>
+                  </div>
                 </div>
               </div>
-              <div class="statusbar"><span>未选择模型</span><span>先打开项目目录</span></div>
             </div>
           </figure>
         </div>
+
+        <ul class="stats reveal">
+          <li><b>9</b><span>内置模型供应商</span></li>
+          <li><b>25</b><span>内置工具定义</span></li>
+          <li><b>3</b><span>权限档位</span></li>
+          <li><b>20</b><span>单轮工具循环上限</span></li>
+        </ul>
+        <p class="fine">数字来自当前仓库：<code>model-store.ts</code> 的内置列表、<code>getBuiltinToolDefinitions()</code>、<code>permissions.ts</code> 的三档，以及 <code>AgentRunner</code> 的 <code>MAX_ITERATIONS</code>。Agent 模式还会再注册 <code>plan</code>、<code>todo_write</code>、<code>task</code>，没有算进上面的 25。</p>
       </section>
 
       <section id="features">
-        <div class="section-head">
-          <h2>核心功能</h2>
-          <p>下面每条都能在当前仓库里对上实现。未完成或和文案不一致的地方写在「项目状态」。</p>
+        <div class="section-head reveal">
+          <h2>它实际能做的事</h2>
+          <p>按源码里的模块分组。设置页有 9 个页签：外观、通用、模型、知识库、技能、MCP、Agent、用量、关于。</p>
         </div>
-        <div class="grid-3">
-          <article class="panel card">
+
+        <article class="panel feature reveal">
+          <div>
             <span class="tag">对话</span>
-            <h3>多供应商流式聊天</h3>
-            <p>内置 Ollama、智谱 GLM、DeepSeek、通义千问、Claude、OpenAI、Kimi、Gemini、文心一言。也可以添加自定义的 OpenAI 兼容端点。</p>
-            <p>可用模型从供应商接口或本机 Ollama 拉取，仓库不维护一份静态模型清单。回复按流式片段写入；模型若返回思考片段，界面会单独显示。</p>
-          </article>
-          <article class="panel card">
+            <h3>九家供应商，外加你自己的端点</h3>
+            <p>模型列表不写死，从供应商接口或本机 Ollama 拉取。回复按流式片段写入；模型若返回思考片段，界面单独显示，并计时。</p>
+          </div>
+          <ul class="pills">
+            <li>Ollama</li><li>智谱 GLM</li><li>DeepSeek</li><li>通义千问</li><li>Claude</li>
+            <li>OpenAI</li><li>Kimi</li><li>Gemini</li><li>文心一言</li><li>自定义 OpenAI 兼容</li>
+          </ul>
+          <ul class="ticks">
+            <li>代码块用 highlight.js 高亮，超过 24 行会折叠。超长回复（超过 1.2 万字）限高。</li>
+            <li>Markdown 里的 Mermaid 会动态加载后渲染，失败就退回源码。公式走 KaTeX。</li>
+            <li>会话内 Ctrl/⌘+F 搜索。斜杠命令有 <code>/clear</code>、<code>/compact</code>、<code>/new</code>、<code>/export</code>、<code>/help</code>。导出的是 Markdown。</li>
+            <li>首条回复后可用当前模型生成不超过 16 字的标题。外观里可以把气泡从扁平切回玻璃卡片。</li>
+          </ul>
+        </article>
+
+        <div class="grid-2">
+          <article class="panel card reveal">
             <span class="tag">Agent</span>
-            <h3>带确认的文件与命令</h3>
-            <p>输入区初始是 Agent 模式，且只有选了模型、运行在桌面端时才会带上工具。单轮最多 20 次工具循环。</p>
-            <p>权限默认是 <code>workspace-write</code>：工作区内写入和命令需要确认，纯读取不用。计划模式先只用只读工具，用户批准计划后才放开写操作。也可以改回纯对话。</p>
+            <h3>先看 diff，再落盘</h3>
+            <p>输入区初始是 Agent 模式，但只有选了模型、并且跑在桌面端，才会带上工具。默认权限是 <code>workspace-write</code>：读取不用问，写入和命令要确认。</p>
+            <ul class="ticks">
+              <li>读：<code>list_dir</code> <code>read_file</code> <code>search_files</code></li>
+              <li>改：<code>edit_file</code> <code>write_file</code> <code>apply_patch</code>（校验失败整批不写，单次最多 20 个文件）</li>
+              <li>命令：<code>run_command</code> 跑完即止；<code>start_process</code> 放后台，再用 <code>read_process_output</code> / <code>kill_process</code></li>
+              <li>Git：status、diff、log、commit、建分支。计划模式先只用只读工具。</li>
+            </ul>
           </article>
-          <article class="panel card">
+          <article class="panel card reveal">
             <span class="tag">工作区</span>
-            <h3>编辑、终端、预览、Git</h3>
-            <p>打开目录后有文件树、Monaco 编辑器、diff 视图和会话标签。底部面板是 xterm 终端（node-pty）、Electron webview 预览，以及 Git 状态、diff、提交和丢弃。</p>
-            <p>快捷键包括 Ctrl/⌘+P 快速打开、Ctrl/⌘+Shift+P 命令面板、Ctrl/⌘+` 终端、Ctrl/⌘+Shift+F 搜索。</p>
+            <h3>编辑器、终端、预览、Git</h3>
+            <p>打开目录后，文件树、Monaco、diff 和对话标签在同一工作台。底部面板是 xterm（node-pty）、Electron webview，以及 Git 状态、diff、提交和丢弃。</p>
+            <ul class="ticks">
+              <li>Ctrl/⌘+P 快速打开，Ctrl/⌘+Shift+P 命令面板，Ctrl/⌘+` 终端，Ctrl/⌘+Shift+F 全局搜索。</li>
+              <li>文件树可以新建、重命名、删除，也可以把文件发给 Agent。</li>
+              <li>生产环境渲染层走 <code>app://</code>，这样 Monaco 的 Worker 和 TypeScript 补全才能用。</li>
+            </ul>
           </article>
-          <article class="panel card">
+          <article class="panel card reveal">
             <span class="tag">检索</span>
-            <h3>工作区知识库</h3>
-            <p>可以把工作区文本切块后做向量索引，再用 <code>search_codebase</code> 检索。嵌入后端可选 Ollama、OpenAI 兼容的 embeddings，或显式选用本地哈希向量。</p>
-            <p>自动模式会依次尝试 Ollama 和兼容端点，失败就报错，不会悄悄降到哈希向量。浏览器预览里知识库不可用。</p>
+            <h3>不知道代码在哪，就先索引</h3>
+            <p><code>search_files</code> 按文件名、内容和 glob 搜，并遵守 <code>.gitignore</code>。<code>search_codebase</code> 走向量检索；索引空了可以先 <code>build_codebase_index</code>。</p>
+            <ul class="ticks">
+              <li>嵌入后端：Ollama、OpenAI 兼容端点，或显式选用本地哈希向量。</li>
+              <li>自动模式只试 Ollama 和兼容端点，失败就报错，不会悄悄降到哈希。</li>
+              <li>浏览器里打开渲染层时，知识库不可用，界面会这么说。</li>
+            </ul>
           </article>
-          <article class="panel card">
+          <article class="panel card reveal">
             <span class="tag">扩展</span>
-            <h3>技能、MCP 和钩子</h3>
-            <p>技能从用户数据目录的 <code>skills</code> 或项目里的 <code>.xxy/skills</code> 读取 <code>SKILL.md</code>，也可以按地址安装。仓库本身没有附带一批现成技能。</p>
-            <p>主进程有 MCP 客户端，设置里可以配置服务器。工具执行前后可以挂用户自己的命令钩子。</p>
-          </article>
-          <article class="panel card">
-            <span class="tag">本机</span>
-            <h3>账号、密钥和外观</h3>
-            <p>桌面端需要登录后使用。登录支持 QQ 邮箱，也保留历史用户名。注册和重置密码走邮箱验证码，密码用 PBKDF2-SHA512 保存。</p>
-            <p>会话存在本机 sql.js 数据库。API Key 优先用系统安全存储，不可用时回退到本地 AES-256-GCM。界面是玻璃拟态，主题可跟系统、浅色或深色，并支持壁纸和字号。</p>
+            <h3>技能、MCP、记忆和钩子</h3>
+            <p>技能从用户数据目录的 <code>skills</code> 或项目 <code>.xxy/skills</code> 读 <code>SKILL.md</code>，也可以按 GitHub / Gitee 地址安装。仓库没有附带一批现成技能。</p>
+            <ul class="ticks">
+              <li>主进程有 MCP 客户端。设置里配置服务器后，工具会进同一轮循环。</li>
+              <li><code>memory</code> 分项目和全局两级，新会话会注入。工具前后可以挂你自己的命令钩子。</li>
+              <li><code>task</code> 最多一次派 4 个只读子代理。复杂任务可以先 <code>plan</code>，批准后再写。</li>
+            </ul>
           </article>
         </div>
       </section>
 
-      <section id="surface">
-        <div class="section-head">
-          <h2>界面与架构</h2>
-          <p>主界面按工作台分区：标题栏、活动栏、侧栏、编辑区（文件 / diff / 对话）、底部面板和状态栏。编辑和对话同时在场，并共用同一个 Agent。另有一个独立的 Agent 窗口，启动时可以在设置里选它。</p>
+      <section id="walk">
+        <div class="section-head reveal">
+          <h2>一次真实的使用顺序</h2>
+          <p>下面每一步都能在界面或主进程里找到对应实现，不是设想中的流程。</p>
+        </div>
+        <ol class="walk">
+          <li class="panel reveal"><span>1</span><div><h3>登录</h3><p>桌面端要登录后才能用。账号是 QQ 邮箱，也保留历史用户名。注册和重置走邮箱验证码，密码用 PBKDF2-SHA512。库里还没有用户时，第一个注册的人免验证码，角色是 admin。</p></div></li>
+          <li class="panel reveal"><span>2</span><div><h3>接上一个模型</h3><p>在设置 → 模型里打开内置供应商，或填名称、Base URL、Key 和模型 ID 增加自定义端点。Ollama 检测本机 11434 端口，安装包可以带上 <code>qwen2.5:0.5b</code> 的资源，但不会替你安装 Ollama 本身。</p></div></li>
+          <li class="panel reveal"><span>3</span><div><h3>打开项目</h3><p>从标题栏、空状态或对话里打开目录，都走同一个 <code>setWorkspace</code>。文件树会跟着 <code>fs.watch</code> 刷新。上次打开的路径会记在本地，下次启动尝试恢复。</p></div></li>
+          <li class="panel reveal"><span>4</span><div><h3>对话，或交给 Agent</h3><p>纯对话不带工具。Agent 会先读再改。计划模式在你批准计划之前，只放行只读工具。「允许完全访问」会切到 <code>full</code>：工作区内写入不再确认，命令仍然确认。</p></div></li>
+          <li class="panel reveal"><span>5</span><div><h3>自己看结果</h3><p>批准后的写入会记检查点，便于这一轮撤销。终端里看命令输出，预览面板打开页面。会话可以导出成 Markdown，窗口到后台时，若已授权通知，完成会发一条系统通知。</p></div></li>
+        </ol>
+      </section>
+
+      <section id="cases">
+        <div class="section-head reveal">
+          <h2>几种对得上代码的用法</h2>
+          <p>不是用户案例，是按现有工具能走通的场景。</p>
+        </div>
+        <div class="grid-3">
+          <article class="panel card reveal">
+            <h3>改一处，先看 diff</h3>
+            <p><code>edit_file</code> 做精确替换，<code>apply_patch</code> 一次提交多个文件。界面弹出确认卡，拒绝就不写。写入前会把原文放进检查点。</p>
+          </article>
+          <article class="panel card reveal">
+            <h3>把开发服务器跑起来</h3>
+            <p>长驻进程用 <code>start_process</code>，不要用会一直阻塞的 <code>run_command</code>。随后读增量日志，面板里的终端和 webview 预览也可以自己看。</p>
+          </article>
+          <article class="panel card reveal">
+            <h3>先查文档再动手</h3>
+            <p><code>web_search</code> 先走 Bing，失败再试 DuckDuckGo。<code>web_fetch</code> 只收 http/https，并拒绝本机和私网地址。不确定 API 行为时，工具说明要求先查再写。</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="flow">
+        <div class="section-head reveal">
+          <h2>一次发送怎么走</h2>
+          <p>主进程、预加载脚本和渲染进程分开。渲染进程不能直接摸文件系统，工具都在主进程里执行。</p>
         </div>
         <div class="split">
-          <div class="panel card">
-            <span class="tag">链路</span>
-            <h3>一次发送怎么走</h3>
-            <pre class="flow">InputArea
-  └─ sendChatMessage
-       └─ chat.ipc
-            ├─ 普通聊天 → ModelRouter → 适配器 → SSE
-            └─ Agent → AgentRunner（最多 20 轮）
-                 模型流 → 内置工具 / MCP
-                 → 结果回填 → 下一轮</pre>
-            <p style="margin-top:12px">文件工具限制在沙箱里。工作区位于用户主目录下时，沙箱会放宽到主目录，写入仍然逐次确认。联网抓取只允许 http/https，并拒绝本机和私网地址。</p>
-          </div>
-          <div class="panel card">
+          <ol class="pipeline reveal">
+            <li><b>输入区</b><span>带上是否 Agent、工作区路径、可选图片</span></li>
+            <li><b>chat.ipc</b><span>普通聊天进 ModelRouter；Agent 进 AgentRunner</span></li>
+            <li><b>适配器</b><span>OpenAI 兼容、Ollama、Claude、Gemini、文心，统一成一种流</span></li>
+            <li><b>工具</b><span>内置工具与 MCP。有副作用的先过权限闸门</span></li>
+            <li><b>回到界面</b><span>文本、思考、工具卡片、确认卡，按顺序排进消息</span></li>
+          </ol>
+          <div class="panel card reveal">
             <span class="tag">目录</span>
             <h3>代码落在哪里</h3>
             <ul class="dirs">
-              <li><code>src/main</code><span>Electron 主进程：窗口、托盘、IPC、Agent、本地库</span></li>
-              <li><code>src/preload</code><span>contextBridge，渲染进程到主进程的通道</span></li>
-              <li><code>src/renderer</code><span>React 界面。样式以 glass.css 为设计变量来源</span></li>
-              <li><code>src/adapters</code><span>各家模型适配，统一成一种流式片段</span></li>
-              <li><code>src/shared</code><span>验证码、校验、邮件模板等纯逻辑</span></li>
-              <li><code>_test</code><span>冒烟和回归脚本。<code>npm test</code> 会跑其中一批</span></li>
+              <li><code>src/main</code><span>窗口、托盘、IPC、Agent、sql.js</span></li>
+              <li><code>src/preload</code><span>contextBridge，渲染层唯一通道</span></li>
+              <li><code>src/renderer</code><span>React 工作台。样式变量以 glass.css 为准</span></li>
+              <li><code>src/adapters</code><span>各家协议，超时和错误也在这里收口</span></li>
+              <li><code>src/shared</code><span>验证码、校验、邮件模板</span></li>
+              <li><code>_test</code><span><code>npm test</code> 会跑其中一批冒烟脚本</span></li>
             </ul>
           </div>
         </div>
       </section>
 
       <section id="stack">
-        <div class="section-head">
+        <div class="section-head reveal">
           <h2>技术栈</h2>
-          <p>版本取自 <code>package.json</code> 的声明范围，不是锁文件里的精确安装版本。CI 使用 Node 22。</p>
+          <p>版本是 <code>package.json</code> 里的声明范围。CI 在 Ubuntu、Node 22 上执行 <code>npm test</code>。</p>
         </div>
-        <div class="stack">
+        <div class="stack reveal">
           <span><b>Electron</b><small>^33.4.11</small></span>
           <span><b>React</b><small>^18.3.1</small></span>
           <span><b>TypeScript</b><small>^5.6.0</small></span>
@@ -193,23 +274,90 @@
           <span><b>Ant Design</b><small>^5.22.0</small></span>
           <span><b>Zustand</b><small>^5.0.0</small></span>
           <span><b>Monaco</b><small>^0.56.0 · 懒加载</small></span>
-          <span><b>xterm / node-pty</b><small>终端</small></span>
-          <span><b>sql.js</b><small>本地数据库</small></span>
-          <span><b>react-markdown</b><small>消息渲染</small></span>
+          <span><b>xterm</b><small>^6 · node-pty</small></span>
+          <span><b>sql.js</b><small>^1.11.0</small></span>
+          <span><b>Mermaid</b><small>^12.4.1 · 动态加载</small></span>
+          <span><b>KaTeX</b><small>^0.19.1</small></span>
+          <span><b>highlight.js</b><small>^11.10.0</small></span>
+        </div>
+      </section>
+
+      <section id="history">
+        <div class="section-head reveal">
+          <h2>版本记录</h2>
+          <p>仓库里目前只有一个标签 <code>v3.1.0</code>。下面其余版本来自提交说明，并且能在当前代码里对上。首次开源提交里写过的 LoRA 微调和数据集编辑，现在的源码里找不到，所以不列在这里。</p>
+        </div>
+        <ol class="timeline">
+          <li class="reveal">
+            <b>3.4.2</b>
+            <h3>当前 package.json</h3>
+            <p>Mermaid、KaTeX、会话内搜索、引用与耗时、代码块折叠、上下文用量超过 80% 变色、后台完成通知、继续上次会话。气泡样式可在外观里切换。</p>
+          </li>
+          <li class="reveal">
+            <b>3.4.1</b>
+            <h3>会话跟着项目走</h3>
+            <p>首条回复后生成短标题。切换会话时恢复当时的目录和模型。列表按今天、昨天、近 7 天分组。草稿按会话分开保存，文件和图片可以拖进输入框。</p>
+          </li>
+          <li class="reveal">
+            <b>3.4.0</b>
+            <h3>技能菜单</h3>
+            <p>输入区加号菜单里，技能收进可滚动的二级列表。</p>
+          </li>
+          <li class="reveal">
+            <b>3.3.3</b>
+            <h3>工作台补齐</h3>
+            <p>快速打开、命令面板、全局搜索、文件树右键、标签重开，以及把当前会话导出成 Markdown。</p>
+          </li>
+          <li class="reveal">
+            <b>v3.1.0</b>
+            <h3>唯一的 git 标签</h3>
+            <p>这一档把知识库检索、Agent 工具和编辑器改动收进主线，并接上了按标签打包的工作流。页面不代填当时安装包的体积或校验值。</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="faq">
+        <div class="section-head reveal">
+          <h2>常见问题</h2>
+        </div>
+        <div class="faq">
+          <details class="panel">
+            <summary>Key 会上传吗？不联网能用吗？</summary>
+            <p>API Key 存在本机：优先用系统安全存储，不可用时回退到本地 AES-256-GCM。调用云端模型需要联网。Ollama 走本机 <code>127.0.0.1:11434</code>。会话数据库是用户目录里的 sql.js 文件 <code>ai-chat.db</code>。</p>
+          </details>
+          <details class="panel">
+            <summary>Agent 会不会直接改我的仓库？</summary>
+            <p>README 写「默认关闭」，输入区代码的初始状态却是 Agent 模式。真正动手时，默认档仍要你确认写入和命令。读文件、搜索和看 Git 状态不用弹窗。把权限调成 <code>full</code> 之后，工作区内写入才免确认，命令还是要问。</p>
+          </details>
+          <details class="panel">
+            <summary>小模型也能调工具吗？</summary>
+            <p>OpenAI 兼容、Ollama、Claude、Gemini、文心的适配器都会把 tools 放进请求。Ollama 适配器写明：小模型经常不走原生工具调用，而是把调用写进正文。没有选中模型，或不在 Electron 里，输入区不会启用 Agent。</p>
+          </details>
+          <details class="panel">
+            <summary>技能是内置的吗？</summary>
+            <p>不是。关于页里那句「28 个内置技能」和当前实现不一致。技能来自本机或项目里的 <code>SKILL.md</code>。对话导出也只有 Markdown，没有 JSON 导出。</p>
+          </details>
+          <details class="panel">
+            <summary>怎么更新，有安装包吗？</summary>
+            <p>检查更新的默认地址是空的，不填就不会联网。本页不提供安装包下载。Windows 安装包要用 <code>npm run pack</code> 打到本地 <code>release/</code>。<code>pack:mac</code> 脚本存在，不表示已经发布了 macOS 安装包。</p>
+          </details>
+          <details class="panel">
+            <summary>注册验证码发不出去？</summary>
+            <p>在线发码地址是空字符串。要在设置 → 通用里配置 SMTP，而且只有管理员看得到这项。应用内置公告正文仍写着 v3.1.0，和当前 3.4.2 不一致。</p>
+          </details>
         </div>
       </section>
 
       <section id="start">
-        <div class="section-head">
-          <h2>快速开始</h2>
-          <p>与仓库 README 的开发、验证和打包命令一致。</p>
+        <div class="section-head reveal">
+          <h2>从源码开始</h2>
+          <p>命令和仓库 README、<code>package.json</code> 的 scripts 一致。</p>
         </div>
         <div class="steps">
-          <article class="panel step">
+          <article class="panel step reveal">
             <div class="num">1</div>
             <div>
-              <h3>安装并启动开发窗口</h3>
-              <p>先安装依赖，再启动 Vite 和 Electron。</p>
+              <h3>安装并启动</h3>
               <div class="cmd">
                 <pre>npm install
 npm run dev</pre>
@@ -217,11 +365,10 @@ npm run dev</pre>
               </div>
             </div>
           </article>
-          <article class="panel step">
+          <article class="panel step reveal">
             <div class="num">2</div>
             <div>
               <h3>测试与构建</h3>
-              <p><code>npm test</code> 会先编译主进程，再跑可靠性检查和一串冒烟脚本。</p>
               <div class="cmd">
                 <pre>npm test
 npm run build</pre>
@@ -229,11 +376,10 @@ npm run build</pre>
               </div>
             </div>
           </article>
-          <article class="panel step">
+          <article class="panel step reveal">
             <div class="num">3</div>
             <div>
               <h3>打 Windows 安装包</h3>
-              <p><code>npm run pack</code> 使用 electron-builder 打 Windows x64 NSIS 安装包，输出到 <code>release/</code>。脚本里还有 macOS 和便携版命令，本页不表示那些产物已经发布。</p>
               <div class="cmd">
                 <pre>npm run pack</pre>
                 <button class="copy" type="button" data-copy="npm run pack">复制</button>
@@ -241,38 +387,9 @@ npm run build</pre>
             </div>
           </article>
         </div>
-        <div class="note">
-          <strong>开发脚本目前按 Windows 写。</strong>
-          <code>dev:electron</code> 在等到 <code>localhost:5173</code> 之后，调用的是 <code>.\node_modules\.bin\electron.cmd</code>。在 macOS 或 Linux 上，这条 <code>npm run dev</code> 不能按原样拉起 Electron。GitHub Actions 在 Ubuntu、Node 22 上只跑 <code>npm test</code>。
-        </div>
-      </section>
-
-      <section id="status">
-        <div class="section-head">
-          <h2>项目状态</h2>
-          <p>以仓库里的代码和 README 为准。下面这些边界是故意写明的，避免把设置页或旧文案说成已经完成的能力。</p>
-        </div>
-        <div class="status-list">
-          <article class="panel">
-            <h3>版本与界面语言</h3>
-            <p><code>package.json</code> 的版本是 3.4.1。默认语言是简体中文。设置里可以选 English，Ant Design 会换成英文语言包；项目自己的文案文件目前只有 <code>zh-CN.json</code>，找不到对应语言时会回退中文。</p>
-          </article>
-          <article class="panel">
-            <h3>Agent 默认开关以代码为准</h3>
-            <p>README 写着「Agent 默认关闭」。输入区代码的初始状态是 Agent 模式。写文件和执行命令在默认权限下仍然要用户确认。「允许完全访问」会把模式调成 <code>full</code>：工作区内写入不再确认，命令仍然确认。</p>
-          </article>
-          <article class="panel">
-            <h3>工具调用取决于模型和适配器</h3>
-            <p>OpenAI 兼容、Ollama、Claude、Gemini、文心的适配器都会把 tools 放进请求。Ollama 适配器注明：小模型经常不走原生工具调用，而是把调用写进正文。没有选中模型、或不在 Electron 里时，输入区不会启用 Agent。</p>
-          </article>
-          <article class="panel">
-            <h3>账号、邮件和更新都还要自己配置</h3>
-            <p>在线发码地址是空字符串，所以安装包默认不会走远程发信。注册验证码要在「设置 → 通用」里配置 SMTP，且只有管理员看得到这项。检查更新的默认地址也是空的，不填就不会联网检查。应用内置公告正文仍写着 v3.1.0，和当前版本号不一致。</p>
-          </article>
-          <article class="panel">
-            <h3>这里没有写成功能的东西</h3>
-            <p>关于页提到「28 个内置技能」「对话导出 MD/JSON」「默认免费模型」。当前实现是：技能来自本地 <code>SKILL.md</code>，会话导出做成了 Markdown，免费与否取决于你启用的供应商，本页不沿用那三句。依赖里有 <code>ssh2</code>，源码没有引用它。本页也不提供安装包体积、校验值或应用截图。</p>
-          </article>
+        <div class="note reveal">
+          <strong>开发脚本按 Windows 写。</strong>
+          <code>dev:electron</code> 等到 <code>localhost:5173</code> 之后，调用的是 <code>.\node_modules\.bin\electron.cmd</code>。在 macOS 或 Linux 上，这条 <code>npm run dev</code> 不能按原样拉起 Electron。依赖里有 <code>ssh2</code>，源码没有引用它，所以这里不把它当成功能。
         </div>
       </section>
     </div>
@@ -280,11 +397,11 @@ npm run build</pre>
 
   <footer>
     <div class="wrap footer-inner">
-      <span>小小榆 · MIT · Copyright 2025</span>
+      <span>小小榆 · MIT · Copyright 2025 · v3.4.2</span>
       <span>
         <a href="https://github.com/wangBoYi972/xiaoxiaoyu">仓库</a>
         ·
-        <a href="https://github.com/wangBoYi972/xiaoxiaoyu/blob/main/docs/ARCHITECTURE.md">架构说明（仓库文件，不在本站发布）</a>
+        <a href="https://github.com/wangBoYi972/xiaoxiaoyu/blob/main/docs/ARCHITECTURE.md">架构说明（仓库文件）</a>
       </span>
     </div>
   </footer>
