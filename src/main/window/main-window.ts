@@ -81,6 +81,13 @@ export function createMainWindow(): BrowserWindow {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // 对称处理：IDE 关闭时若 Agent 窗口处于隐藏态（互斥显示），一并关闭，
+    // 避免留下隐藏窗口导致进程无法退出。动态 require 避免循环依赖。
+    try {
+      const { getAgentWindow } = require('./agent-window');
+      const agent = getAgentWindow();
+      if (agent && !agent.isDestroyed() && !agent.isVisible()) agent.close();
+    } catch { /* 忽略 */ }
   });
 
   return mainWindow;

@@ -10,10 +10,17 @@ import {
   PushpinOutlined,
   EditOutlined,
   FileSearchOutlined,
+  RobotOutlined,
+  BookOutlined,
+  AppstoreOutlined,
+  MessageOutlined,
 } from '@ant-design/icons';
 import { useConversationStore, Conversation } from '../../stores/conversation-store';
 import { useWorkspaceStore, tabId } from '../../stores/workspace-store';
 import { useModelStore } from '../../stores/model-store';
+import ScheduledTasksPanel from './ScheduledTasksPanel';
+import DiscoverPanel from './DiscoverPanel';
+import LibraryPanel from './LibraryPanel';
 
 const SHOW_MORE_COUNT = 5;
 
@@ -51,6 +58,8 @@ const ConversationList: React.FC = () => {
   // 关键词 ≥2 字时搜消息内容（标题过滤走本地，内容搜索走数据库）
   const [messageHits, setMessageHits] = useState<MessageHit[]>([]);
   const [searching, setSearching] = useState(false);
+  /** 侧栏视图：会话列表 / 定时任务（WorkBuddy 式入口） */
+  const [sideMode, setSideMode] = useState<'chats' | 'tasks' | 'discover' | 'library'>('chats');
 
   useEffect(() => {
     loadConversations();
@@ -280,6 +289,57 @@ const ConversationList: React.FC = () => {
       flexDirection: 'column',
       background: 'transparent',
     }}>
+      {/* WorkBuddy 式侧边栏入口：新建任务 / 助理 / 定时任务 / 资料库 / 发现 */}
+      <div className="wb-nav-entries">
+        <button type="button" className="wb-nav-entry primary" onClick={handleNewChat}>
+          <span className="wb-nav-entry-icon"><PlusOutlined /></span>
+          <span>新建任务</span>
+        </button>
+        <button
+          type="button"
+          className="wb-nav-entry"
+          title="在新的独立窗口打开 Agent 助理"
+          onClick={() => void window.electronAPI?.openAgentWindow?.(useWorkspaceStore.getState().workspace?.path)}
+        >
+          <span className="wb-nav-entry-icon"><RobotOutlined /></span>
+          <span>助理</span>
+          <span className="wb-nav-beta">BETA</span>
+        </button>
+        <button
+          type="button"
+          className={`wb-nav-entry ${sideMode === 'tasks' ? 'active' : ''}`}
+          onClick={() => setSideMode(sideMode === 'tasks' ? 'chats' : 'tasks')}
+        >
+          <span className="wb-nav-entry-icon"><ClockCircleOutlined /></span>
+          <span>定时任务</span>
+        </button>
+        <button
+          type="button"
+          className={`wb-nav-entry ${sideMode === 'library' ? 'active' : ''}`}
+          onClick={() => setSideMode(sideMode === 'library' ? 'chats' : 'library')}
+        >
+          <span className="wb-nav-entry-icon"><BookOutlined /></span>
+          <span>资料库</span>
+        </button>
+        <button
+          type="button"
+          className={`wb-nav-entry ${sideMode === 'discover' ? 'active' : ''}`}
+          onClick={() => setSideMode(sideMode === 'discover' ? 'chats' : 'discover')}
+        >
+          <span className="wb-nav-entry-icon"><AppstoreOutlined /></span>
+          <span>发现</span>
+        </button>
+      </div>
+
+      {/* 定时任务 / 发现面板：与会话列表互斥显示 */}
+      {sideMode === 'tasks' ? (
+        <ScheduledTasksPanel onConversationsChanged={loadConversations} />
+      ) : sideMode === 'discover' ? (
+        <DiscoverPanel />
+      ) : sideMode === 'library' ? (
+        <LibraryPanel />
+      ) : (
+        <>
       {/* 顶部：搜索 + 新建 */}
       <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--g-stroke)' }}>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -438,6 +498,8 @@ const ConversationList: React.FC = () => {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

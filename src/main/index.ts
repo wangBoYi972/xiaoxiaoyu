@@ -124,9 +124,14 @@ if (!gotTheLock) {
     globalShortcut.unregisterAll();
     try { if (lockFd !== null) { fs.closeSync(lockFd); fs.unlinkSync(LOCK_FILE); } } catch {}
   });
-  app.on('window-all-closed', () => {});
+  // 点 × 关闭最后一个窗口后退出应用（用户期望：无论 IDE 还是 Agent，× 就是关闭）
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
   app.on('before-quit', (event) => {
     try {
+      // 先停定时任务调度，避免关闭数据库后仍有 tick 触发读写
+      try { require('./ipc/task.ipc').stopTaskScheduler(); } catch {}
       require('./store/database').closeDatabase();
     } catch (error) {
       logger.error('退出前保存失败', error as Error);
@@ -142,6 +147,8 @@ if (!gotTheLock) {
       });
       if (choice === 0) {
         event.preventDefault();
+        // 取消退出 → 恢复定时任务调度（前面为避免关库后读写已停掉）
+        try { require('./ipc/task.ipc').startTaskScheduler(); } catch {}
         const win = getMainWindow();
         if (win) { win.show(); win.focus(); }
       }

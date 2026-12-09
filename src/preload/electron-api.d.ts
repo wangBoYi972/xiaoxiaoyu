@@ -16,6 +16,21 @@ export interface IpcResult<T = unknown> {
   error?: string;
 }
 
+/** 定时任务 */
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  scheduleType: 'daily' | 'interval';
+  time: string;
+  intervalMinutes: number;
+  providerId: string;
+  modelId: string;
+  lastRunAt: number;
+  createdAt: number;
+}
+
 export interface ElectronAPI {
   /** 拖拽文件取绝对路径（Electron ≥32 移除了 File.path，必须走 webUtils） */
   filePathForFile: (file: File) => string;
@@ -238,7 +253,16 @@ export interface ElectronAPI {
     contextWindow: number;
     breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
     compacted: boolean;
+    conversationId?: string;
   }) => void) => () => void;
+  /** 定时任务（WorkBuddy 式「定时任务」入口） */
+  task: {
+    list: () => Promise<ScheduledTask[]>;
+    save: (task: ScheduledTask) => Promise<ScheduledTask[]>;
+    remove: (id: string) => Promise<void>;
+    runNow: (id: string) => Promise<{ success: boolean; error?: string; conversationId?: string }>;
+    onDone: (callback: (payload: { taskId: string; name: string; success?: boolean; error?: string; conversationId: string; preview: string }) => void) => () => void;
+  };
   onAgentAutoCommit: (callback: (payload: { hash: string; message: string; files: number }) => void) => () => void;
   searchMentions: (cwd: string, query: string) => Promise<{ success: boolean; error?: string; hits: Array<{ kind: 'file' | 'symbol'; path: string; line?: number; label: string }> }>;
   git: {
@@ -248,6 +272,13 @@ export interface ElectronAPI {
     unstage: (cwd: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
     discard: (cwd: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
     commit: (cwd: string, message: string) => Promise<{ success: boolean; error?: string; output?: string }>;
+    branches: (cwd: string) => Promise<{
+      success: boolean; error?: string;
+      current: string;
+      branches: Array<{ name: string; isCurrent: boolean }>;
+      ahead: number; behind: number; upstream: string;
+    }>;
+    checkout: (cwd: string, name: string) => Promise<{ success: boolean; error?: string }>;
   };
 }
 

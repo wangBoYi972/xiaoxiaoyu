@@ -53,10 +53,12 @@ export function openAgentWindow(workspacePath?: string): BrowserWindow {
 
   agentWindow.on('closed', () => {
     agentWindow = null;
+    // 点 × 关闭 Agent 时不再弹出 IDE。
+    // 两个窗口是互斥显示的：若此刻 IDE 处于隐藏态（用户从 IDE 切到了 Agent），
+    // 一并关闭它，避免出现「窗口都没了但进程还在后台」的幽灵状态。
     const main = getMainWindow();
     if (main && !main.isDestroyed() && !main.isVisible()) {
-      main.show();
-      main.focus();
+      main.close();
     }
   });
 

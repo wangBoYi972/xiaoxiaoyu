@@ -393,7 +393,8 @@ export function registerChatHandlers(): void {
         checkpointId,
         onChunk: () => {}, // 暂不需要
         onContextUsage: useAgent ? (usage) => {
-          if (!win.isDestroyed()) win.webContents.send('agent:context-usage', usage);
+          // 带上 conversationId：渲染层按会话隔离用量，切到别的会话不会显示上一个会话的数字
+          if (!win.isDestroyed()) win.webContents.send('agent:context-usage', { ...usage, conversationId });
         } : undefined,
       });
       if (useAgent) setActiveConversation(conversationId);

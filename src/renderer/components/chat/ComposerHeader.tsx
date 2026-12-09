@@ -1,21 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   FolderOpenOutlined,
   LaptopOutlined,
-  BranchesOutlined,
-  PlusOutlined,
   DatabaseOutlined,
-  SettingOutlined,
   ExportOutlined,
 } from '@ant-design/icons';
-import { message, Popover, Input, Button, Typography, Select, Tag, Tooltip } from 'antd';
+import { message, Tooltip } from 'antd';
 import { useWorkspaceStore } from '../../stores/workspace-store';
 import { useModelStore } from '../../stores/model-store';
 import { useRagStore } from '../../stores/rag-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useChatStore } from '../../stores/chat-store';
-
-const { Text } = Typography;
 
 /** 上下文用量 chip：累计 token / 当前模型上下文窗口，超 80% 变警示色 */
 const ContextUsageChip: React.FC<{ tokenTotal: number }> = ({ tokenTotal }) => {
@@ -57,15 +52,6 @@ interface ComposerHeaderProps {
  */
 export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
   const workspace = useWorkspaceStore((s) => s.workspace);
-  const {
-    activeProviderId,
-    activeModelId,
-    providers,
-    availableModels,
-    setActiveProvider,
-    setActiveModel,
-    addCustomModel,
-  } = useModelStore();
   const rag = useRagStore();
   const openSettingsTab = useSettingsStore((s) => s.openSettingsTab);
 
@@ -78,19 +64,6 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
   useEffect(() => {
     if (workspace?.path) rag.init(workspace.path);
   }, [workspace?.path]);
-
-  /** 手填模型 ID（自定义供应商 / 中转站的模型不在预设列表里时用） */
-  const [modelPopOpen, setModelPopOpen] = useState(false);
-  const [customModel, setCustomModel] = useState('');
-
-  const submitCustomModel = async () => {
-    const id = customModel.trim();
-    if (!id) return;
-    await addCustomModel(activeProviderId, id);
-    setCustomModel('');
-    setModelPopOpen(false);
-    message.success(`已添加模型：${id}`);
-  };
 
   const openProject = async () => {
     try {
@@ -109,14 +82,6 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
       console.error('打开工作区失败:', error);
     }
   };
-
-  const activeProvider = providers.find((provider) => provider.id === activeProviderId);
-  const modelOptions = availableModels.map((model) => ({
-    value: model.id,
-    label: model.displayName,
-    searchLabel: `${model.displayName} ${model.id}`,
-    model,
-  }));
 
   return (
     <div className="chat-chips">
@@ -164,107 +129,7 @@ export const ComposerHeader: React.FC<ComposerHeaderProps> = ({ onExport }) => {
         </button>
       )}
 
-      {/* 提供商 + 模型 */}
-      <span className="g-chip chat-model-chip">
-        <BranchesOutlined />
-        <Select
-          className="chat-model-provider"
-          variant="borderless"
-          size="small"
-          popupClassName="chat-model-dropdown"
-          value={activeProviderId}
-          onChange={setActiveProvider}
-          options={providers.map((provider) => ({
-            value: provider.id,
-            label: provider.name,
-            disabled: !provider.enabled && provider.id !== 'ollama',
-            title: provider.hasApiKey || provider.id === 'ollama' ? provider.name : `${provider.name}（未配置 API Key）`,
-          }))}
-          optionRender={(option) => {
-            const provider = providers.find((item) => item.id === option.value);
-            return (
-              <div className="chat-provider-option">
-                <span className="chat-provider-option-name">{String(option.label)}</span>
-                <span className={provider?.hasApiKey || provider?.id === 'ollama' ? 'chat-provider-status ready' : 'chat-provider-status'}>
-                  {provider?.hasApiKey || provider?.id === 'ollama' ? '已配置' : '未配置'}
-                </span>
-              </div>
-            );
-          }}
-        />
-        <span className="chat-sep">·</span>
-        <Select
-          className="chat-model-select"
-          variant="borderless"
-          size="small"
-          showSearch
-          optionFilterProp="searchLabel"
-          popupClassName="chat-model-dropdown"
-          value={activeModelId || undefined}
-          placeholder="选择模型"
-          notFoundContent={activeProvider?.hasApiKey || activeProvider?.id === 'ollama' ? '未获取到模型' : '先配置 API Key'}
-          onChange={setActiveModel}
-          options={modelOptions}
-          optionRender={(option) => {
-            const model = (option.data as typeof modelOptions[number]).model;
-            return (
-              <div className="chat-model-option">
-                <span className="chat-model-option-main">
-                  <span className="chat-model-option-name">{model.displayName}</span>
-                  {model.displayName !== model.id && <span className="chat-model-option-id">{model.id}</span>}
-                </span>
-                <span className="chat-model-option-tags">
-                  {model.supportsTools ? <Tag>工具调用</Tag> : <Tag>仅问答</Tag>}
-                  {model.supportsVision && <Tag>视觉</Tag>}
-                  {model.supportsThinking && <Tag>推理</Tag>}
-                </span>
-              </div>
-            );
-          }}
-        />
-
-        {/* 手填模型 ID：中转站/私有部署的模型不在预设列表里 */}
-        <Popover
-          open={modelPopOpen}
-          onOpenChange={setModelPopOpen}
-          trigger="click"
-          placement="top"
-          content={
-            <div style={{ width: 260 }}>
-              <Text style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
-                给「{activeProvider?.name || activeProviderId}」添加模型 ID
-              </Text>
-              <Input
-                size="small"
-                placeholder="例：gpt-4o / glm-4.6"
-                value={customModel}
-                onChange={(e) => setCustomModel(e.target.value)}
-                onPressEnter={submitCustomModel}
-                style={{ borderRadius: 8, marginBottom: 8 }}
-              />
-              <Button size="small" type="primary" block onClick={submitCustomModel} style={{ borderRadius: 8 }}>
-                添加并使用
-              </Button>
-            </div>
-          }
-        >
-          <Tooltip title="手动添加模型 ID">
-            <button className="g-chip chat-model-add" aria-label="手动添加模型 ID" type="button">
-              <PlusOutlined />
-            </button>
-          </Tooltip>
-        </Popover>
-        <Tooltip title="打开模型设置">
-          <button
-            className="g-chip chat-model-add"
-            aria-label="打开模型设置"
-            type="button"
-            onClick={() => openSettingsTab('models')}
-          >
-            <SettingOutlined />
-          </button>
-        </Tooltip>
-      </span>
+      {/* 供应商 + 模型选择已移到输入框底部右侧（ComposerModelPicker），参考 WorkBuddy 输入框结构 */}
     </div>
   );
 };

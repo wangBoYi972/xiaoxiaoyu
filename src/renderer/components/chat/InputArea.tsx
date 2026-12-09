@@ -31,6 +31,8 @@ import { readEditorSelection } from '../../editor/editor-registry';
 import type { FileNode } from '../../stores/workspace-store';
 import { handleToolCall, handleToolResult, subscribeAgentConfirm, appendTextDelta, appendThinkingDelta } from '../../agent-bridge';
 import { buildConversationMarkdown, exportFileName } from './export-conversation';
+import GitBranchSelector from './GitBranchSelector';
+import ComposerModelPicker from './ComposerModelPicker';
 
 // Node 20+/Chromium 原生 UUID（替代 uuid 包，规避 GHSA-w5hq-g745-h8pq）
 const uuidv4 = (): string => crypto.randomUUID();
@@ -72,6 +74,8 @@ interface ContextUsageInfo {
   contextWindow: number;
   breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
   compacted: boolean;
+  /** 主进程广播时带上归属会话，渲染层据此处处隔离，避免切会话串台 */
+  conversationId?: string;
 }
 /** 分类颜色（数据编码用固定色，两种主题下都可读） */
 const CTX_COLORS: Record<string, string> = {
@@ -142,6 +146,19 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
     }
   }, [draftKey]);
 
+  /* 切换会话：清掉上一个会话遗留的「待发送上下文」——图片附件、@ 引用文件、
+     检查点、可续标志。避免把 A 会话选的文件/图片误发到 B 会话。
+     上下文用量窗口已按会话隔离（见 ctxUsageMap），这里不重复处理。 */
+  const lastConvForCleanupRef = useRef(conversationId);
+  useEffect(() => {
+    if (lastConvForCleanupRef.current === conversationId) return;
+    lastConvForCleanupRef.current = conversationId;
+    setImages([]);
+    setMentions([]);
+    setCheckpointId(null);
+    setCanResume(false);
+  }, [conversationId]);
+
   useEffect(() => {
     let alive = true;
     api.listSkills().then((items) => {
@@ -180,12 +197,19 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
       : '已恢复标准权限：写文件 / 跑命令前会征求确认');
   };
 
-  /* ---- 上下文用量：订阅 Agent 每轮回报 + 读取/设置上下文窗口大小 ---- */
-  const [ctxUsage, setCtxUsage] = useState<ContextUsageInfo | null>(null);
+  /* ---- 上下文用量：订阅 Agent 每轮回报 + 读取/设置上下文窗口大小 ----
+     按会话隔离：每轮回报带 conversationId，存进 map；展示时只取当前会话的值。
+     这样切到别的会话时，那个会话没发过消息就不会显示上一个会话的用量。 */
+  const [ctxUsageMap, setCtxUsageMap] = useState<Record<string, ContextUsageInfo>>({});
+  const ctxUsageKey = conversationId || '__new__';
+  const ctxUsage = ctxUsageMap[ctxUsageKey] ?? null;
   const [ctxOpen, setCtxOpen] = useState(false);
   const [contextWindow, setContextWindow] = useState(128_000);
   useEffect(() => {
-    const off = window.electronAPI?.onContextUsage?.((usage) => setCtxUsage(usage));
+    const off = window.electronAPI?.onContextUsage?.((usage) => {
+      const key = usage.conversationId || '__new__';
+      setCtxUsageMap((prev) => ({ ...prev, [key]: usage }));
+    });
     void window.electronAPI?.getSetting?.('agent:context_window').then((v) => {
       const n = Number(v);
       if (Number.isFinite(n) && n >= 8000) setContextWindow(n);
@@ -1088,7 +1112,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
             }
           }}
           placeholder={
-            images.length > 0 ? '描述图片… (Enter 发送)' : '给小小榆下达任务… (Enter 发送, Shift+Enter 换行)'
+            images.length > 0
+              ? '描述图片…（Enter 发送，Shift+Enter 换行）'
+              : '今天帮你做些什么? @ 添加上下文，/ 调用技能与指令'
           }
           rows={1}
           disabled={isStreaming}
@@ -1109,6 +1135,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
               <PlusOutlined />
             </button>
           </Dropdown>
+
+          {/* Git 分支（参考 WorkBuddy/ZCode 输入框）：当前分支 / 分支列表 / 远程同步状态 */}
+          <GitBranchSelector />
 
           {/* 权限模式：允许完全访问（full）↔ 标准权限（workspace-write） */}
           <Popover
@@ -1247,6 +1276,9 @@ export function InputArea({ onFirstSend }: { onFirstSend?: (text: string) => Pro
           </Popover>
 
           <div style={{ flex: 1 }} />
+
+          {/* 模型选择器（参考图右下角：供应商图标 + 模型名） */}
+          <ComposerModelPicker />
 
           {/* 发送 / 停止 */}
           {isStreaming ? (

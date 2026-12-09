@@ -342,10 +342,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     contextWindow: number;
     breakdown: { system: number; tools: number; mcp: number; skills: number; messages: number };
     compacted: boolean;
+    conversationId?: string;
   }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, usage: any) => callback(usage);
     ipcRenderer.on('agent:context-usage', handler);
     return () => ipcRenderer.removeListener('agent:context-usage', handler);
+  },
+
+  // 定时任务（WorkBuddy 式「定时任务」）
+  task: {
+    list: () => ipcRenderer.invoke('task:list'),
+    save: (task: any) => ipcRenderer.invoke('task:save', task),
+    remove: (id: string) => ipcRenderer.invoke('task:delete', id),
+    runNow: (id: string) => ipcRenderer.invoke('task:run-now', id),
+    onDone: (callback: (payload: { taskId: string; name: string; success?: boolean; error?: string; conversationId: string; preview: string }) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: any) => callback(payload);
+      ipcRenderer.on('task:done', handler);
+      return () => ipcRenderer.removeListener('task:done', handler);
+    },
   },
   git: {
     status: (cwd: string) => ipcRenderer.invoke('git:status', cwd),
@@ -354,5 +368,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unstage: (cwd: string, filePath: string) => ipcRenderer.invoke('git:unstage', cwd, filePath),
     discard: (cwd: string, filePath: string) => ipcRenderer.invoke('git:discard', cwd, filePath),
     commit: (cwd: string, message: string) => ipcRenderer.invoke('git:commit', cwd, message),
+    branches: (cwd: string) => ipcRenderer.invoke('git:branches', cwd),
+    checkout: (cwd: string, name: string) => ipcRenderer.invoke('git:checkout', cwd, name),
   },
 });

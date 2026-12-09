@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ConfigProvider, theme, App as AntApp } from 'antd';
+import { ConfigProvider, theme, App as AntApp, notification } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
 import { HashRouter, Routes, Route } from 'react-router-dom';
@@ -105,6 +105,30 @@ export function App() {
       }
     }).catch(() => {});
   }, [setActiveProvider]);
+
+  // 定时任务完成通知（App 常驻，无论用户在哪个视图都能收到）
+  useEffect(() => {
+    if (!isElectron) return;
+    const off = window.electronAPI?.task?.onDone?.((payload) => {
+      const open = () => window.dispatchEvent(new CustomEvent('task:open-result', { detail: payload.conversationId }));
+      if (payload.success === false) {
+        notification.warning({
+          message: `定时任务「${payload.name}」执行失败`,
+          description: payload.error || payload.preview || '点击查看失败详情',
+          duration: 10,
+          onClick: open,
+        });
+      } else {
+        notification.success({
+          message: `定时任务「${payload.name}」已完成`,
+          description: payload.preview || '点击查看结果',
+          duration: 8,
+          onClick: open,
+        });
+      }
+    });
+    return () => off?.();
+  }, []);
 
   // 系统主题
   const [systemIsDark, setSystemIsDark] = useState(

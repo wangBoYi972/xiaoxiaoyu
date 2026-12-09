@@ -44,6 +44,11 @@ export async function initDatabase(): Promise<void> {
     db.run(`ALTER TABLE conversations ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''`);
   } catch { /* 已有该列 */ }
 
+  // 多账号数据隔离列：conv:create / 定时任务插会话都会写它，新库必须存在
+  try {
+    db.run(`ALTER TABLE conversations ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`);
+  } catch { /* 已有该列 */ }
+
   db.run(`
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,

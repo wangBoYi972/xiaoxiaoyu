@@ -147,9 +147,8 @@ export function registerWindowHandlers(): void {
   ipcMain.on('window:close', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
-    // 主窗口收进托盘；Agent 等独立窗口直接关掉。
-    if (win === getMainWindow()) win.hide();
-    else win.close();
+    // 点 × 一律真正关闭当前窗口，不再 hide 收托盘，也不会弹出另一个窗口。
+    win.close();
   });
 
   ipcMain.handle('window:open-agent', (_event, workspacePath?: string) => {

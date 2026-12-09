@@ -91,6 +91,21 @@ export function Workbench() {
     return () => window.removeEventListener('wb:focus-chat', onFocusChat);
   }, [sideOpen, sideView]);
 
+  // 定时任务完成通知被点击 → 打开结果会话标签（与侧栏当前视图无关）
+  useEffect(() => {
+    const onOpenResult = (event: Event) => {
+      const convId = (event as CustomEvent<string>).detail;
+      if (!convId) return;
+      const conv = useConversationStore.getState().conversations.find((c) => c.id === convId);
+      const store = useWorkspaceStore.getState();
+      store.addTab({ id: tabId(), type: 'chat', title: conv?.title || '定时任务', conversationId: convId });
+      useConversationStore.getState().setActive(convId);
+      void useConversationStore.getState().loadConversations();
+    };
+    window.addEventListener('task:open-result', onOpenResult);
+    return () => window.removeEventListener('task:open-result', onOpenResult);
+  }, []);
+
   useEffect(() => {
     if (!workspace || !window.electronAPI?.workspace?.onFileChange) return;
     let refreshTimer: number | undefined;
