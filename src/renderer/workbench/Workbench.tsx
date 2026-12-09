@@ -371,6 +371,9 @@ export function Workbench() {
           <button type="button" className={`g-icon-btn ${panelOpen ? 'on' : ''}`} title="面板 (Ctrl+J)" onClick={() => setPanelOpen((open) => !open)}>
             <CodeOutlined />
           </button>
+          <button type="button" className="g-icon-btn" title="设置" onClick={toggleSettings}>
+            <SettingOutlined />
+          </button>
           {workspace && (
             <button type="button" className="g-icon-btn" title="关闭工作区" onClick={closeWorkspaceFolder}>
               <CloseOutlined />
@@ -387,56 +390,39 @@ export function Workbench() {
       </header>
 
       <div className="wb-body" ref={bodyRef}>
-        <nav className="wb-activity g-panel g-sheen" aria-label="活动栏">
-          <button
-            type="button"
-            className={`g-icon-btn ${sideOpen && sideView === 'explorer' ? 'on' : ''}`}
-            title="资源管理器"
-            onClick={() => selectSide('explorer')}
-          >
-            <FolderOutlined />
-          </button>
-          <button
-            type="button"
-            className={`g-icon-btn ${sideOpen && sideView === 'search' ? 'on' : ''}`}
-            title="全局搜索 (Ctrl+Shift+F)"
-            onClick={() => selectSide('search')}
-          >
-            <SearchOutlined />
-          </button>
-          <button
-            type="button"
-            className={`g-icon-btn ${sideOpen && sideView === 'chat' ? 'on' : ''}`}
-            title="对话列表（IDE 内对话，点会话会在编辑器区开标签）"
-            onClick={() => selectSide('chat')}
-          >
-            <MessageOutlined />
-          </button>
-          <div className="wb-activity-spacer" />
-          <button type="button" className="g-icon-btn" title="设置" onClick={toggleSettings}><SettingOutlined /></button>
-          <Dropdown
-            trigger={['click']}
-            placement="topRight"
-            menu={{
-              items: [
-                { key: 'settings', icon: <SettingOutlined />, label: '设置', onClick: toggleSettings },
-                { type: 'divider' },
-                ...(user
-                  ? [{ key: 'logout', icon: <LogoutOutlined />, danger: true as const, label: '退出登录', onClick: logout }]
-                  : [{ key: 'login', icon: <UserOutlined />, label: '登录账户', onClick: openLogin }]),
-              ],
-            }}
-          >
-            <button type="button" className="g-icon-btn" title={user?.username || '账户'}>
-              <UserOutlined />
-            </button>
-          </Dropdown>
-        </nav>
-
+        {/* 视图切换已并入侧栏头部：图标栏不再单独占一列 */}
         {sideOpen && (
           <aside className="wb-side g-panel g-sheen" style={{ width: sideWidth }}>
             <div className="wb-side-title">
-              <span>{sideView === 'explorer' ? '资源管理器' : sideView === 'search' ? '搜索' : '对话'}</span>
+              <div className="wb-side-tabs">
+                <button
+                  type="button"
+                  className={`g-icon-btn wb-side-tab ${sideView === 'explorer' ? 'on' : ''}`}
+                  title="资源管理器"
+                  onClick={() => selectSide('explorer')}
+                >
+                  <FolderOutlined />
+                </button>
+                <button
+                  type="button"
+                  className={`g-icon-btn wb-side-tab ${sideView === 'search' ? 'on' : ''}`}
+                  title="全局搜索 (Ctrl+Shift+F)"
+                  onClick={() => selectSide('search')}
+                >
+                  <SearchOutlined />
+                </button>
+                <button
+                  type="button"
+                  className={`g-icon-btn wb-side-tab ${sideView === 'chat' ? 'on' : ''}`}
+                  title="对话列表（IDE 内对话，点会话会在编辑器区开标签）"
+                  onClick={() => selectSide('chat')}
+                >
+                  <MessageOutlined />
+                </button>
+              </div>
+              <span className="wb-side-title-text">
+                {sideView === 'explorer' ? '资源管理器' : sideView === 'search' ? '搜索' : '对话'}
+              </span>
               {sideView === 'explorer' && (
                 <button type="button" className="g-icon-btn" title="打开文件夹" onClick={openWorkspaceFolder}><FolderOpenOutlined /></button>
               )}
@@ -447,6 +433,26 @@ export function Workbench() {
                   <SearchPanel />
                 </Suspense>
               ) : <ConversationList />}
+            </div>
+            <div className="wb-side-foot">
+              <button type="button" className="g-icon-btn" title="设置" onClick={toggleSettings}><SettingOutlined /></button>
+              <Dropdown
+                trigger={['click']}
+                placement="topRight"
+                menu={{
+                  items: [
+                    { key: 'settings', icon: <SettingOutlined />, label: '设置', onClick: toggleSettings },
+                    { type: 'divider' },
+                    ...(user
+                      ? [{ key: 'logout', icon: <LogoutOutlined />, danger: true as const, label: '退出登录', onClick: logout }]
+                      : [{ key: 'login', icon: <UserOutlined />, label: '登录账户', onClick: openLogin }]),
+                  ],
+                }}
+              >
+                <button type="button" className="g-icon-btn" title={user?.username || '账户'}>
+                  <UserOutlined />
+                </button>
+              </Dropdown>
             </div>
           </aside>
         )}

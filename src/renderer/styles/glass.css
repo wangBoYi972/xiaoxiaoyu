@@ -4021,21 +4021,118 @@
   align-items: center;
   gap: 8px;
 }
-.model-picker-select {
+.model-picker-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 44px;
+  flex-shrink: 0;
+}
+.model-picker-antd-select {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--g-stroke);
-  border-radius: 6px;
-  background: var(--g-panel-light);
-  color: var(--text-primary);
+}
+.model-picker-antd-select .ant-select-selector {
+  border-radius: 8px !important;
+  background: var(--g-panel-light) !important;
+  border-color: var(--g-stroke) !important;
+}
+.model-picker-antd-select .ant-select-selection-item {
   font-size: 12px;
+  color: var(--text-primary);
+}
+.model-picker-dropdown .ant-select-item {
+  font-size: 12px;
+  border-radius: 6px;
+  margin: 1px 4px;
+  padding: 5px 8px;
+}
+.model-picker-dropdown .ant-select-item-option-selected {
+  background: var(--g-panel-light);
+  font-weight: 600;
+}
+.model-picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.model-picker-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-option-tags {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.model-picker-tag {
+  margin-inline-end: 0;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
 }
 .model-picker-tags {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+/* ===== 侧栏合并视图切换（原活动栏并入侧栏头部） ===== */
+.wb-side-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.wb-side-tab {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  border-radius: 7px;
+}
+.wb-side-tab.on {
+  color: var(--primary, #4f7cff);
+  background: var(--g-hover);
+}
+.wb-side-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.wb-side-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--g-stroke);
+  flex-shrink: 0;
+}
+
+/* ===== 定时任务/资料库/发现 大窗口 ===== */
+.side-nav-modal .ant-modal-body {
+  display: flex;
+  flex-direction: column;
+}
+.side-nav-modal .scheduled-panel,
+.side-nav-modal .discover-panel,
+.side-nav-modal .library-panel {
+  flex: 1;
+  min-height: 0;
+}
+.discover-repo-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
 }
 
 /* ===== 发现（技能市场）面板 ===== */

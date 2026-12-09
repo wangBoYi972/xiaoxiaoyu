@@ -9,6 +9,7 @@ import { useChatStore } from '../stores/chat-store';
 import { useSettingsStore } from '../stores/settings-store';
 import { useAuthStore } from '../stores/auth-store';
 import { openWorkspaceFolder } from './open-workspace';
+import SideNav from '../components/workspace/SideNav';
 import './agent-window.css';
 
 const WORKSPACES_KEY = 'agent_workspaces';
@@ -136,6 +137,12 @@ export function AgentWindow() {
             <span>工作区</span>
             <button type="button" className="g-icon-btn" title="选择文件夹，创建工作区" onClick={createWorkspace}><PlusOutlined /></button>
           </div>
+          {/* WorkBuddy 式入口：新建任务 / 定时任务 / 资料库 / 发现（大窗口弹出） */}
+          <SideNav
+            onNewTask={startSession}
+            onConversationsChanged={() => void loadConversations()}
+            showAssistant={false}
+          />
           <div className="wb-side-body agent-sessions g-scroll">
             {orderedKeys.map((key) => {
               const items = groups.get(key) || [];

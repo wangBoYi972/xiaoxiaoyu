@@ -155,7 +155,9 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             ),
             children: tabContent(<ModelSettings />),
           },
-          {
+          // 知识库 / 技能的常驻入口已移到侧栏「资料库 / 发现」面板，避免两处重复。
+          // 这里保留为隐藏页：仅当面板内「高级设置」跳转过来时才出现。
+          ...(activeTab === 'rag' ? [{
             key: 'rag',
             label: (
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -163,8 +165,8 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
               </span>
             ),
             children: tabContent(<RagSettings />),
-          },
-          {
+          }] : []),
+          ...(activeTab === 'skills' ? [{
             key: 'skills',
             label: (
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -172,7 +174,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
               </span>
             ),
             children: tabContent(<SkillsSettings />),
-          },
+          }] : []),
           {
             key: 'mcp',
             label: (

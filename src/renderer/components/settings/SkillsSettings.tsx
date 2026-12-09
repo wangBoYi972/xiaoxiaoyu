@@ -69,21 +69,6 @@ export function SkillsSettings() {
 
   useEffect(() => { load(); }, []);
 
-  // 技能仓库地址：配置后「发现」页可拉取远程技能目录并一键安装
-  const [repoUrl, setRepoUrl] = useState('');
-  const [repoSaving, setRepoSaving] = useState(false);
-  useEffect(() => {
-    api.getSetting?.('skillRepoUrl').then((v: string | null) => setRepoUrl(v || '')).catch(() => {});
-  }, []);
-  const saveRepoUrl = async () => {
-    setRepoSaving(true);
-    try {
-      await api.setSetting('skillRepoUrl', repoUrl.trim());
-      message.success(repoUrl.trim() ? '技能仓库已保存' : '已清空技能仓库地址');
-    } catch { message.error('保存失败'); }
-    finally { setRepoSaving(false); }
-  };
-
   const doImport = async () => {
     try {
       const skill = JSON.parse(importJson);
@@ -141,24 +126,7 @@ export function SkillsSettings() {
 
   return (
     <div>
-      {/* 技能仓库：远程目录数据源（发现页拉取） */}
-      <Card size="small" className="glass-card" style={{ marginBottom: 16 }} styles={{ body: { padding: '12px 16px' } }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-          <CloudDownloadOutlined style={{ color: '#1677ff' }} />
-          <Text strong style={{ fontSize: 13 }}>技能仓库</Text>
-          <Text type="secondary" style={{ fontSize: 11 }}>配置后「发现」页可浏览并一键安装远程技能</Text>
-        </div>
-        <Space.Compact style={{ width: '100%' }}>
-          <Input
-            placeholder="https://example.com/skills/catalog.json（留空则仅用本地精选）"
-            value={repoUrl}
-            onChange={(e) => setRepoUrl(e.target.value)}
-            onPressEnter={() => void saveRepoUrl()}
-            style={{ fontFamily: 'monospace', fontSize: 12 }}
-          />
-          <Button type="primary" loading={repoSaving} onClick={() => void saveRepoUrl()}>保存</Button>
-        </Space.Compact>
-      </Card>
+      {/* 技能仓库地址的配置入口已移至「发现」面板（避免两处重复） */}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <Text strong style={{ fontSize: 15 }}><ThunderboltOutlined style={{ color: '#1677ff', marginRight: 8 }} />技能管理</Text>

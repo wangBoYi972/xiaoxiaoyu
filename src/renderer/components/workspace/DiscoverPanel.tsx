@@ -8,7 +8,7 @@ import {
 import {
   AppstoreOutlined, SearchOutlined, CloudDownloadOutlined, CheckCircleOutlined,
   CodeOutlined, EditOutlined, BarChartOutlined, BulbOutlined, RobotOutlined,
-  ReloadOutlined, LinkOutlined,
+  ReloadOutlined, LinkOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import type { SkillItem } from '../../../api/transport';
 import api from '../../../api';
@@ -109,6 +109,28 @@ export default function DiscoverPanel() {
   const [category, setCategory] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const openSettingsTab = useSettingsStore((s) => s.openSettingsTab);
+  // 远程技能仓库地址：直接在面板内配置（设置抽屉里已无技能页）
+  const [repoUrl, setRepoUrl] = useState('');
+  const [repoSaved, setRepoSaved] = useState('');
+  const [savingRepo, setSavingRepo] = useState(false);
+
+  useEffect(() => {
+    api.getSetting('skillRepoUrl').then((v) => {
+      if (v) { setRepoUrl(v); setRepoSaved(String(v)); }
+    }).catch(() => {});
+  }, []);
+
+  const saveRepo = async () => {
+    const v = repoUrl.trim();
+    setSavingRepo(true);
+    try {
+      await api.setSetting('skillRepoUrl', v);
+      setRepoSaved(v);
+      await loadRemote();
+    } finally {
+      setSavingRepo(false);
+    }
+  };
 
   const loadInstalled = useCallback(async () => {
     try { setInstalled(await api.listSkills() || []); } catch { setInstalled([]); }
@@ -178,9 +200,14 @@ export default function DiscoverPanel() {
             浏览并一键安装技能，安装后可在输入框的技能菜单中选用。
           </Paragraph>
         </div>
-        <Tooltip title="刷新远程目录">
-          <Button type="text" size="small" icon={<ReloadOutlined />} loading={loadingRemote} onClick={() => void loadRemote()} />
-        </Tooltip>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <Tooltip title="管理已安装技能（删除/导入/导出/创建）">
+            <Button type="text" size="small" icon={<SettingOutlined />} onClick={() => openSettingsTab('skills')} />
+          </Tooltip>
+          <Tooltip title="刷新远程目录">
+            <Button type="text" size="small" icon={<ReloadOutlined />} loading={loadingRemote} onClick={() => void loadRemote()} />
+          </Tooltip>
+        </div>
       </div>
 
       <Input
@@ -206,12 +233,26 @@ export default function DiscoverPanel() {
         ))}
       </Space>
 
-      {remoteError && (
+      {(remoteError || repoSaved) && (
         <div className="discover-remote-tip">
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            远程技能仓库不可用（{remoteError}）。当前展示本地精选技能。
-          </Text>
-          <Button type="link" size="small" onClick={() => openSettingsTab('skills')}>配置仓库</Button>
+          {remoteError && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              远程技能仓库不可用（{remoteError}）。当前展示本地精选技能。
+            </Text>
+          )}
+          <div className="discover-repo-row">
+            <Input
+              size="small"
+              placeholder="技能仓库地址（catalog.json 的 URL，可选）"
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+              onPressEnter={() => void saveRepo()}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <Button size="small" loading={savingRepo} onClick={() => void saveRepo()}>
+              {repoSaved && !repoUrl.trim() ? '清空' : '保存'}
+            </Button>
+          </div>
         </div>
       )}
 
